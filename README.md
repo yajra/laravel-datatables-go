@@ -108,6 +108,21 @@ return datatables.From(r).Model(model.Query[User]().With("posts")).
 
 `FilterColumn` gets the original search term. Use it for database-specific regular expressions. `OrderColumn` receives a `db.Direction`. A custom `Filter` can keep or replace global search, and `Order` replaces all sorting. `WithQuery` computes metadata on the final page query.
 
+### SearchPanes and ColumnControl
+
+Register SQL panes with `SearchPane`. The response includes the options in `searchPanes.options`. The model and query engines apply the selected values with `WhereIn`. Unregistered panes are ignored. Supply `FilterPane` for a custom scope. Collections can return pane options and filter with `FilterRows`.
+
+```go
+return datatables.From(r).Model(model.Query[User]()).
+    Columns(datatables.Col("name"), datatables.Col("team")).
+    SearchPane("team", []datatables.Row{
+        {"label": "Design", "value": "Design"},
+        {"label": "Engineering", "value": "Engineering"},
+    }).OrderByNullsLast().ToJSON()
+```
+
+SQL draws also accept `columns[i][columnControl]` for searchable fields. Lists, text matches, numeric comparisons, null checks and date comparisons combine with the existing query and global search. Date controls support ISO dates and common numeric PHP masks such as `d/m/Y`. Invalid dates are ignored. A custom `FilterColumn` receives the prepared pattern or comma-separated list for ColumnControl. `OrderByNullsLast()` places nulls last for ordinary SQL sorting in either direction.
+
 ## HTML and Buttons
 
 Define columns once for the browser, the database and the CSV export. The application's handler owns the route. A `DataTable` builds its source lazily on draw and export requests.
@@ -196,7 +211,7 @@ python3 -B -m unittest discover -s .github/scripts
 actionlint .github/workflows/*.yml
 ```
 
-The request and response fixtures in `testdata/draws.json` were captured from `yajra/laravel-datatables-oracle` at `3ee68a8` using Laravel 13, SQLite, `addIndexColumn()` and debug mode off.
+The request and response fixtures in `testdata/draws.json` were captured from `yajra/laravel-datatables-oracle` at `3ee68a8` using Laravel 13, SQLite, `addIndexColumn()` and debug mode off. The additional query and model cases in `testdata/sql_filters.json` record row IDs from PHP for SearchPanes and ColumnControl.
 
 The database tests use in-memory SQLite by default. Set `DATATABLES_TEST_DATABASE_URL` to a dedicated PostgreSQL, MariaDB or MySQL test database to exercise that driver with session-local temporary tables.
 

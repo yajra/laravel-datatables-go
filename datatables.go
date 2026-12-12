@@ -101,6 +101,9 @@ func From(r *web.Request) *DataTables {
 			if _, ok := values["order"]; !ok {
 				body.Order = in.Order
 			}
+			if _, ok := values["searchPanes"]; !ok {
+				body.SearchPanes = in.SearchPanes
+			}
 			if _, ok := values["action"]; !ok {
 				body.Action = in.Action
 			}

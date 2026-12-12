@@ -27,7 +27,7 @@ type Table[T any] struct {
 	skipTotal, skipPaging, skipFilter, paginated bool
 	offset, minimum                              int
 	index                                        bool
-	extras                                       Row
+	extras, panes                                Row
 	process                                      func(*T)
 	adds, edits                                  []change[T]
 	only                                         []string
@@ -94,6 +94,9 @@ func (t *Table[T]) ToArray() (Row, error) {
 	}
 	result := Row{"draw": number(t.input.Draw, 0), "recordsTotal": *t.total, "recordsFiltered": *t.filtered, "data": data}
 	maps.Copy(result, t.extras)
+	if len(t.panes) != 0 {
+		result["searchPanes"] = Row{"options": t.panes}
+	}
 	if t.fetch != nil {
 		result["disableOrdering"] = false
 	}

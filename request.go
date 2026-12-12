@@ -11,13 +11,14 @@ import (
 // Input accepts DataTables' native JSON types and URL-encoded equivalents.
 // Missing start or length disables paging unless a maximum was configured.
 type Input struct {
-	Draw    any           `json:"draw,omitempty"`
-	Start   any           `json:"start,omitempty"`
-	Length  any           `json:"length,omitempty"`
-	Search  Search        `json:"search,omitzero"`
-	Columns []InputColumn `json:"columns,omitempty"`
-	Order   []Order       `json:"order,omitempty"`
-	Action  string        `json:"action,omitempty"`
+	Draw        any              `json:"draw,omitempty"`
+	Start       any              `json:"start,omitempty"`
+	Length      any              `json:"length,omitempty"`
+	Search      Search           `json:"search,omitzero"`
+	Columns     []InputColumn    `json:"columns,omitempty"`
+	Order       []Order          `json:"order,omitempty"`
+	SearchPanes map[string][]any `json:"searchPanes,omitempty"`
+	Action      string           `json:"action,omitempty"`
 }
 
 type Search struct {
@@ -26,11 +27,12 @@ type Search struct {
 }
 
 type InputColumn struct {
-	Data       any    `json:"data"`
-	Name       string `json:"name,omitempty"`
-	Searchable *bool  `json:"searchable,omitempty"`
-	Orderable  *bool  `json:"orderable,omitempty"`
-	Search     Search `json:"search,omitzero"`
+	Data          any           `json:"data"`
+	Name          string        `json:"name,omitempty"`
+	Searchable    *bool         `json:"searchable,omitempty"`
+	Orderable     *bool         `json:"orderable,omitempty"`
+	ColumnControl ColumnControl `json:"columnControl,omitzero"`
+	Search        Search        `json:"search,omitzero"`
 }
 
 type Order struct {
@@ -99,6 +101,7 @@ func (in Input) terms(multi bool) []string {
 type field struct {
 	data, name            string
 	search                Search
+	control               ColumnControl
 	searchable, orderable bool
 }
 
@@ -126,7 +129,7 @@ func (t *Table[T]) fields() []field {
 		if i < len(in) {
 			client = in[i]
 		}
-		f := field{searchable: client.Searchable == nil || *client.Searchable, orderable: client.Orderable == nil || *client.Orderable, search: client.Search}
+		f := field{searchable: client.Searchable == nil || *client.Searchable, orderable: client.Orderable == nil || *client.Orderable, search: client.Search, control: client.ColumnControl}
 		if len(t.columns) > 0 {
 			col := t.columns[i]
 			f.data, f.name = col.data, col.name

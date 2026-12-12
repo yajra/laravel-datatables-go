@@ -19,10 +19,18 @@ type builder[Q any] interface {
 	Scope(func(Q) Q) Q
 	WhereGroup(func(Q) Q) Q
 	OrWhereGroup(func(Q) Q) Q
+	Where(string, string, any) Q
+	WhereIn(string, any) Q
+	WhereNotIn(string, any) Q
+	WhereNull(string) Q
+	WhereNotNull(string) Q
+	WhereDate(string, string, any) Q
+	WhereNotLike(string, string, bool) Q
 	WhereLike(string, string, bool) Q
 	OrWhereLike(string, string, bool) Q
 	Reorder() Q
 	OrderByDirection(string, db.Direction) Q
+	OrderByRaw(string, ...any) Q
 	Limit(int) Q
 	Offset(int) Q
 }
@@ -34,6 +42,8 @@ type SQLTable[T any, Q builder[Q]] struct {
 	base          Q
 	get           func(Q, context.Context) ([]T, error)
 	modelTable    string
+	nullsLast     bool
+	paneFilters   map[string]func(Q, []any) Q
 	filters       map[string]func(Q, string) Q
 	orders        map[string]func(Q, db.Direction) Q
 	filter, order func(Q) Q
@@ -87,6 +97,13 @@ func (s *SQLTable[T, Q]) OrderColumn(name string, fn func(Q, db.Direction) Q) *S
 func (s *SQLTable[T, Q]) Filter(fn func(Q) Q, global bool) *SQLTable[T, Q] {
 	s.filter = fn
 	s.skipFilter = !global
+	return s
+}
+
+// OrderByNullsLast places nulls after non-null values in either direction.
+// Custom order callbacks keep control of their own null ordering.
+func (s *SQLTable[T, Q]) OrderByNullsLast() *SQLTable[T, Q] {
+	s.nullsLast = true
 	return s
 }
 
@@ -238,7 +255,8 @@ func (s *SQLTable[T, Q]) applyFilters(q Q, fields []field) (Q, bool) {
 		})
 		changed = true
 	}
-	return q, changed
+	q, controls := s.applyControls(q, fields)
+	return q, changed || controls
 }
 
 func (s *SQLTable[T, Q]) applyOrdering(q Q, fields []field) Q {
@@ -262,6 +280,12 @@ func (s *SQLTable[T, Q]) applyOrdering(q Q, fields []field) Q {
 		if fn := s.orders[name]; fn != nil {
 			q = fn(q, direction)
 		} else {
+			if s.nullsLast {
+				// name has passed sqlFields. Quote each part for the active
+				// database, including qualified and reserved column names.
+				column := db.From(s.ctx).Dialect().Quote(name)
+				q = q.OrderByRaw("case when " + column + " is null then 1 else 0 end")
+			}
 			q = q.OrderByDirection(name, direction)
 		}
 	}
