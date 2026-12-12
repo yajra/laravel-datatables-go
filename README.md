@@ -98,6 +98,41 @@ return datatables.From(r).Model(model.Query[User]().With("posts")).
 
 `FilterColumn` gets the original search term. Use it for database-specific regular expressions. `OrderColumn` receives a `db.Direction`. A custom `Filter` can keep or replace global search, and `Order` replaces all sorting. `WithQuery` computes metadata on the final page query.
 
+## HTML and Buttons
+
+Define columns once for the browser, the database and the CSV export. The application's handler owns the route. A `DataTable` builds its source lazily on draw and export requests.
+
+```go
+func members(r *web.Request) *web.Response {
+    table := datatables.DataTable{
+        HTML: datatables.HTML("members").PostAjax("/members").
+            Columns(datatables.Col("id").Title("ID"), datatables.Col("name").RenderText()).
+            OrderBy(0, "asc").PageLength(25).
+            Buttons(datatables.Reload(), datatables.Reset(), datatables.CSV("members.csv")),
+        Source: func(d *datatables.DataTables) (datatables.Source, error) {
+            return d.Model(model.Query[User]()).Only("id", "name").EscapeColumns(), nil
+        },
+    }
+    return table.Render(r, "members")
+}
+```
+
+Register GET and POST for `/members` in your web routes. `Render` answers a page visit with the requested view and handles `draw` or `action=csv` on the same URL. To split the handlers, use `table.Respond(datatables.From(r))` in the POST handler. Include DataTables JS and CSS in the layout. In the view, pass the JSON options directly to the helper.
+
+```html
+{{.datatable_table}}
+<script type="module">
+    import { mountDataTable } from '/vendor/datatables/datatables.js'
+    const options = {{.datatable_options}}
+    options.ajax.headers = { 'X-CSRF-TOKEN': {{csrfToken}} }
+    mountDataTable(document.querySelector('#members'), options)
+</script>
+```
+
+The example leaves values raw for the client's text renderer. Use one layer of escaping per display field. The package serves its helper under `/vendor/datatables/`. It does not bundle DataTables itself.
+
+A standalone table's `Respond()` also handles CSV when you pass explicit server columns. Export uses the active search and order across all pages, skips SQL counts, and includes only visible, exportable columns. Values come from serialized rows by data path, including array indexes and escaped dots. CSV is buffered in memory and protects formula-like text cells. Use `ToJSON()` to keep an endpoint JSON-only.
+
 ## Checks
 
 ```sh

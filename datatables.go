@@ -61,7 +61,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 	// A new service on every registration keeps applications independent,
 	// including Laravel's separate migration registration pass.
 	app.Services(&service{cfg})
-	return nil
+	return registerAssets(app)
 }
 
 // DataTables carries one request. Each table gets its own copy of the settings.
