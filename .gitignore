@@ -1,0 +1,9 @@
+.DS_Store
+.idea/
+.env
+storage/
+*.sqlite
+*.sqlite-*
+/examples/sqlite/public/editor/
+/examples/sqlite/datatables-demo
+/demo-server

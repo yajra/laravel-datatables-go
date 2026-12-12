@@ -1,0 +1,158 @@
+package datatables
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Input accepts DataTables' native JSON types and URL-encoded equivalents.
+// Missing start or length disables paging unless a maximum was configured.
+type Input struct {
+	Draw    any           `json:"draw,omitempty"`
+	Start   any           `json:"start,omitempty"`
+	Length  any           `json:"length,omitempty"`
+	Search  Search        `json:"search,omitzero"`
+	Columns []InputColumn `json:"columns,omitempty"`
+	Order   []Order       `json:"order,omitempty"`
+	Action  string        `json:"action,omitempty"`
+}
+
+type Search struct {
+	Value any  `json:"value,omitempty"`
+	Regex bool `json:"regex,omitempty"`
+}
+
+type InputColumn struct {
+	Data       any    `json:"data"`
+	Name       string `json:"name,omitempty"`
+	Searchable *bool  `json:"searchable,omitempty"`
+	Orderable  *bool  `json:"orderable,omitempty"`
+	Search     Search `json:"search,omitzero"`
+}
+
+type Order struct {
+	Column int    `json:"column"`
+	Dir    string `json:"dir"`
+}
+
+func number(v any, fallback int) int {
+	s := strings.TrimSpace(fmt.Sprint(v))
+	if n, err := strconv.Atoi(s); err == nil {
+		return n
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil && f >= math.MinInt && f < math.MaxInt {
+		return int(f)
+	}
+	return fallback
+}
+
+func (s Search) term() string {
+	switch v := s.Value.(type) {
+	case nil:
+		return ""
+	case []any:
+		parts := make([]string, len(v))
+		for i, term := range v {
+			if term != nil {
+				parts[i] = fmt.Sprint(term)
+			}
+		}
+		return strings.Join(parts, " ")
+	case []string:
+		return strings.Join(v, " ")
+	default:
+		return fmt.Sprint(v)
+	}
+}
+
+func (in Input) start() int { return max(0, number(in.Start, 0)) }
+
+func (in Input) bounds(limit int) (int, int) {
+	length := number(in.Length, 10)
+	if limit > 0 {
+		if length <= 0 || length > limit {
+			length = limit
+		}
+	} else if in.Start == nil || in.Length == nil || length == -1 {
+		return 0, 0
+	}
+	if length < 1 {
+		length = 10
+	}
+	return in.start(), length
+}
+
+func (in Input) terms(multi bool) []string {
+	term := in.Search.term()
+	if term == "" {
+		return nil
+	}
+	if !multi {
+		return []string{term}
+	}
+	return slices.DeleteFunc(strings.Split(term, " "), func(s string) bool { return strings.TrimSpace(s) == "" })
+}
+
+type field struct {
+	data, name            string
+	search                Search
+	searchable, orderable bool
+}
+
+func (c Config) allows(name string) bool {
+	key := name[strings.LastIndexByte(name, '.')+1:]
+	for _, denied := range c.Blacklist {
+		if strings.EqualFold(denied, name) || strings.EqualFold(denied, key) {
+			return false
+		}
+	}
+	return c.Whitelist == nil || slices.Contains(c.Whitelist, name) || slices.Contains(c.Whitelist, "*")
+}
+
+// Server definitions bind each client index to its source. The browser can
+// disable search and ordering but cannot re-enable them or remap a column.
+func (t *Table[T]) fields() []field {
+	in := t.input.Columns
+	n := len(in)
+	if len(t.columns) > 0 {
+		n = len(t.columns)
+	}
+	fields := make([]field, n)
+	for i := range fields {
+		var client InputColumn
+		if i < len(in) {
+			client = in[i]
+		}
+		f := field{searchable: client.Searchable == nil || *client.Searchable, orderable: client.Orderable == nil || *client.Orderable, search: client.Search}
+		if len(t.columns) > 0 {
+			col := t.columns[i]
+			f.data, f.name = col.data, col.name
+			f.searchable = f.searchable && col.searchable
+			f.orderable = f.orderable && col.orderable
+		} else {
+			if client.Data != nil {
+				f.data = fmt.Sprint(client.Data)
+			}
+			f.name = client.Name
+			if f.name == "" {
+				f.name = f.data
+			}
+			if _, err := strconv.Atoi(f.name); err == nil && i < len(t.keys) {
+				f.name = t.keys[i]
+				f.data = f.name
+			}
+			if t.fetch == nil && client.Name != "" {
+				f.data = client.Name
+			}
+		}
+		if f.name == "" || !t.config.allows(f.name) || (f.data != f.name && !t.config.allows(f.data)) {
+			f.searchable = false
+			f.orderable = false
+		}
+		fields[i] = f
+	}
+	return fields
+}

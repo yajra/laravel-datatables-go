@@ -1,0 +1,196 @@
+package datatables_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+
+	dt "github.com/yajra/laravel-datatables-go"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/pagination"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+)
+
+type user struct {
+	ID    int     `json:"id"`
+	Name  string  `json:"name"`
+	Color *string `json:"color"`
+}
+
+func (user) TableName() string { return "users" }
+
+type fixture struct {
+	Rows  []user
+	Cases map[string]struct{ Input, Want dt.Row }
+}
+
+// Captured from the PHP core at 3ee68a8 with debugging disabled. Each
+// input was POSTed through each of the three engines with addIndexColumn.
+func baseline(t *testing.T) fixture {
+	t.Helper()
+	b, err := os.ReadFile("testdata/draws.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f fixture
+	if err = json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func testApp(t *testing.T, handler web.Handler, configure ...func(*dt.Config)) *laraveltest.Client {
+	t.Helper()
+	return laraveltest.New(t, laravel.Options{
+		Packages: []laravel.Package{dt.New(configure...)},
+		Routes: laravel.Routes{API: func(router *routing.Router, _ *config.Config) {
+			router.Get("/users", handler)
+			router.Post("/users", handler)
+		}},
+	}, laraveltest.Env(map[string]string{"APP_DEBUG": "false"}))
+}
+
+func TestCollectionPHP(t *testing.T) {
+	f := baseline(t)
+	for name, tc := range f.Cases {
+		t.Run(name, func(t *testing.T) {
+			client := testApp(t, func(r *web.Request) *web.Response {
+				return dt.From(r).Collection(f.Rows).AddIndexColumn().ToJSON()
+			})
+			client.PostJSON("/api/users", tc.Input).AssertOK().AssertHeader("Content-Type", "application/json").AssertExactJSON(tc.Want)
+		})
+	}
+}
+
+func TestRequestForms(t *testing.T) {
+	f := baseline(t)
+	client := testApp(t, func(r *web.Request) *web.Response {
+		return dt.From(r).Collection(f.Rows).AddIndexColumn().ToJSON()
+	})
+	params := url.Values{
+		"columns[0][data]": {"id"}, "columns[1][data]": {"name"}, "columns[2][data]": {"color"},
+		"search[value]": {"A"}, "order[0][column]": {"0"}, "order[0][dir]": {"desc"},
+		"start": {"1"}, "length": {"2"}, "draw": {"5"},
+	}
+	want := f.Cases["global"].Want
+	client.GetJSON("/api/users?" + params.Encode()).AssertOK().AssertExactJSON(want)
+	params.Del("length")
+	client.Post("/api/users?length=2&draw=8", params).AssertOK().AssertExactJSON(want)
+	client.PostJSON("/api/users?draw=7&start=0", f.Cases["global"].Input).AssertOK().AssertExactJSON(want)
+	client.PostJSON("/api/users", dt.Row{"columns": []dt.Row{{"data": "name"}}, "search": dt.Row{"value": []string{"a", "da"}}}).AssertJSONPath("recordsFiltered", 2)
+}
+
+func TestCollectionFormattingAndNaturalOrder(t *testing.T) {
+	type item struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+		RN   int    `json:"rn"`
+	}
+	list := []item{{1, "Item10", 9}, {2, "item2", 8}, {3, "Other", 7}}
+	client := testApp(t, func(r *web.Request) *web.Response {
+		return dt.From(r).Collection(list).
+			Columns(dt.Col("name")).
+			EditColumn("name", func(i item) any { return i.Name + "<&" }).
+			AddColumn("action", func(i item) any { return "<i>" + i.Name + "</i>" }).
+			SetRowID("id").SetRowClass("item").AddRowData("old", func(i item) any { return i.Name }).
+			AddRowAttr("title", func(i item) any { return "<" + i.Name + ">" }).
+			EditIndexColumn(func(n int, i item) any { return fmt.Sprintf("#%d", n) }).
+			With("type", "items").ToJSON()
+	})
+	client.PostJSON("/api/users", dt.Row{"draw": 1, "start": 1, "length": 1,
+		"columns": []dt.Row{{"data": "id", "search": dt.Row{"regex": true, "value": "^item[0-9]+&lt;"}}},
+		"order":   []dt.Order{{Column: 0, Dir: "asc"}},
+	}).AssertOK().AssertExactJSON(dt.Row{
+		"draw": 1, "recordsTotal": 3, "recordsFiltered": 2, "type": "items", "data": []dt.Row{
+			{"id": 1, "name": "Item10&lt;&amp;", "action": "<i>Item10</i>", "DT_RowId": 1, "DT_RowClass": "item", "DT_RowIndex": "#2", "DT_RowData": dt.Row{"old": "Item10"}, "DT_RowAttr": dt.Row{"title": "&lt;Item10&gt;"}},
+		},
+	})
+	if list[0].Name != "Item10" {
+		t.Fatal("mutated original row")
+	}
+}
+
+func TestScopedSettings(t *testing.T) {
+	f := baseline(t)
+	client := testApp(t, func(r *web.Request) *web.Response {
+		table := dt.From(r).Collection(f.Rows).AddIndexColumn()
+		if r.URL.Query().Has("all") {
+			table.IgnoreMaxLength()
+		}
+		return table.ToJSON()
+	}, func(c *dt.Config) {
+		c.MaxLength = 2
+		c.IndexColumn = "position"
+		c.Headers["X-Draw"] = "yes"
+		c.Pretty = true
+	})
+	client.GetJSON("/api/users?all=1").AssertOK().AssertJSONCount("data", 6)
+	for _, q := range []string{"", "?start=0&length=-1", "?start=0&length=0", "?start=0&length=900"} {
+		res := client.GetJSON("/api/users"+q).AssertOK().AssertHeader("X-Draw", "yes").AssertJSONCount("data", 2).AssertJSONPath("data.1.position", 2)
+		if !strings.Contains(res.Body, "\n    ") {
+			t.Fatal("missing indentation")
+		}
+	}
+	input := dt.Input{Start: 1, Length: 1}
+	page := pagination.New(f.Rows[1:2], 45, pagination.Page{})
+	got := dt.For(client.Context(), input).Paginator(page).AddIndexColumn().ToJSON()
+	if !strings.Contains(string(got.Body), `"recordsFiltered": 45`) || !strings.Contains(string(got.Body), `"position": 2`) {
+		t.Fatalf("unexpected paginator: %s", got.Body)
+	}
+	ctx, cancel := context.WithCancel(client.Context())
+	cancel()
+	if _, err := dt.For(ctx, input).Collection(f.Rows).ToArray(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
+	}
+}
+
+func TestStartupRejectsBadSettings(t *testing.T) {
+	for _, v := range []string{"-1", "many"} {
+		app, err := laravel.New(laravel.Options{Env: config.NewEnv(map[string]string{"APP_ENV": "testing", "DATATABLES_MAX_LENGTH": v}), Packages: []laravel.Package{dt.New()}})
+		if err == nil {
+			app.Close()
+			t.Fatal("expected startup to fail")
+		}
+		if !strings.Contains(err.Error(), "DATATABLES_MAX_LENGTH") {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestErrorMessages(t *testing.T) {
+	handler := func(r *web.Request) *web.Response { return dt.From(r).Collection([]user{}).MinSearchLength(3).ToJSON() }
+	const endpoint = "/api/users?draw=1&search[value]=é"
+	testApp(t, handler, func(c *dt.Config) { c.Error = "throw" }).GetJSON(endpoint).AssertBadRequest()
+	testApp(t, handler, func(c *dt.Config) { c.Error = "Try again" }).GetJSON(endpoint).AssertOK().AssertExactJSON(dt.Row{
+		"data": []dt.Row{}, "recordsTotal": 0, "recordsFiltered": 0, "draw": 1, "error": "Try again",
+	})
+	testApp(t, handler, func(c *dt.Config) { c.Debug = true }).GetJSON(endpoint).AssertOK().AssertJSONPath("error", "Exception Message:\n\nPlease enter at least 3 characters to search.")
+}
+
+func TestNestedAndPositional(t *testing.T) {
+	f := baseline(t)
+	client := testApp(t, func(r *web.Request) *web.Response {
+		return dt.From(r).Collection(f.Rows[:1]).AddColumnAt(1, "hello", func(u user) any { return "Hi " + u.Name }).RemoveColumn("color").SetRowID("id").Make(false)
+	})
+	client.GetJSON("/api/users").AssertExactJSON(dt.Row{"draw": 0, "recordsTotal": 1, "recordsFiltered": 1,
+		"data": []dt.Row{{"0": 1, "1": "Hi Ada", "2": "Ada", "DT_RowId": 1}}})
+	rows := []dt.Row{{"id": uint64(9007199254740993), "customer": dt.Row{"name": "<Grace>", "private": "omit"}, "tags": []string{"<A>"}, "ignored": true}}
+	projected := testApp(t, func(r *web.Request) *web.Response {
+		return dt.From(r).Collection(rows).Only("id", "customer.name", "tags", "unknown").ToJSON()
+	})
+	res := projected.GetJSON("/api/users?columns[0][data]=customer.name&search[value]=grace").AssertJSONPath("data.0.customer.name", "&lt;Grace&gt;").AssertJSONPath("data.0.tags.0", "&lt;A&gt;")
+	if strings.Contains(res.Body, "private") || !strings.Contains(res.Body, "9007199254740993") || !strings.Contains(res.Body, `"unknown":null`) {
+		t.Fatal(res.Body)
+	}
+	if rows[0]["customer"].(dt.Row)["name"] != "<Grace>" {
+		t.Fatal("mutated nested input")
+	}
+}
