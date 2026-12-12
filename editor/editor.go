@@ -129,7 +129,10 @@ func (e Editor[T]) Process(r *web.Request) *web.Response {
 	}
 	var ctx context.Context = r
 	if e.Connection != "" {
-		ctx = db.Connection(ctx, e.Connection)
+		// Selecting a connection directly replaces a transaction carried by
+		// the caller. Within keeps it when it belongs to the same pool.
+		target := db.From(db.Connection(ctx, e.Connection))
+		ctx = target.Within(ctx).Context(ctx)
 	}
 	var result []row
 	if cmd.action == "read" {

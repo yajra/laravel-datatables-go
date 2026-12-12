@@ -182,6 +182,7 @@ func TestRejectsMalformedRows(t *testing.T) {
 	c.Post(endpoint, url.Values{"action": {"edit"}, "data[1][name]": {"B", "C"}}).AssertJSONPath("error", "Duplicate Editor field")
 	c.PostJSON(endpoint, row{"action": "edit", "data": row{"01": row{"name": "B"}}}).AssertJSONPath("error", "Invalid row ID")
 	c.PostJSON(endpoint, row{"action": "edit", "data": row{}}).AssertJSONPath("error", "No Editor rows were submitted")
+	c.PostBody(endpoint, "application/json", []byte(`{"action":"edit","data":{"1":{"name":"Invalid"}}} {}`)).AssertBadRequest()
 	c.PostJSON(endpoint, row{"action": "read", "ids": make([]int, 101)}).AssertJSONPath("error", "Too many Editor rows")
 	c.PostJSON(endpoint, row{"action": "read", "ids": []string{strings.Repeat("x", 65536)}}).AssertJSONPath("error", "Editor submission exceeds the body limit or could not be read")
 	c.AssertDatabaseHas("members", db.Values{"id": 1, "name": "Ada"})
@@ -206,6 +207,9 @@ func TestUploads(t *testing.T) {
 	form := url.Values{"action": {"upload"}, "uploadField": {"attachment"}}
 	c.Upload(endpoint, url.Values{"action": {"upload"}, "uploadField": {"other"}}, pdf).AssertJSONPath("fieldErrors.0.name", "other")
 	c.Upload(endpoint, form, webtest.File{Field: "upload", Name: "wrong.pdf", Content: []byte("invalid")}).AssertJSONPath("fieldErrors.0.name", "attachment")
+	oversize := pdf
+	oversize.Content = append(oversize.Content, make([]byte, 2<<20)...)
+	c.Upload(endpoint, form, oversize).AssertJSONPath("fieldErrors.0.name", "attachment")
 	res := c.Upload(endpoint, form, pdf).AssertOK().AssertJSONPath("action", "upload").AssertJSONCount("data", 0)
 	var out struct {
 		Upload struct{ ID string }
@@ -236,5 +240,54 @@ func TestUploads(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Errorf("unreachable file left behind: %v", file)
+	}
+}
+
+type score struct {
+	ID       int64   `json:"id"`
+	Value    float64 `json:"value"`
+	Verified bool    `json:"verified"`
+	Note     *string `json:"note"`
+}
+
+func TestNamedConnectionUsesCallerTransaction(t *testing.T) {
+	e := editor.Editor[score]{Fields: []string{"value", "verified", "note"}, Connection: "grading"}
+	rollback := errors.New("rollback outer transaction")
+	client := laraveltest.New(t, laravel.Options{
+		Drivers: []db.Driver{sqlite.Driver},
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			cfg.Database.Connections = map[string]config.Connection{"grading": {URL: "sqlite::memory:", MaxConnections: 1}}
+		},
+		Routes: laravel.Routes{API: func(router *routing.Router, _ *config.Config) {
+			router.Post("/scores", e.Process)
+			router.Post("/nested", func(r *web.Request) *web.Response {
+				// A second transaction would wait forever for the only connection.
+				ctx, cancel := context.WithTimeout(db.Connection(r, "grading"), 2*time.Second)
+				defer cancel()
+				var result *web.Response
+				err := db.Transaction(ctx, func(tx context.Context) error {
+					result = e.Process(r.WithContext(tx))
+					return rollback
+				})
+				if !errors.Is(err, rollback) {
+					return web.Fail(err)
+				}
+				return result
+			})
+		}},
+	}, laraveltest.Env(map[string]string{"DATABASE_URL": "sqlite::memory:"}))
+	ctx := db.Connection(client.Context(), "grading")
+	if _, err := db.Exec(ctx, "create table scores (id integer primary key, value real, verified boolean, note text)"); err != nil {
+		t.Fatal(err)
+	}
+	client.PostJSON("/api/scores", row{"action": "create", "data": []row{{"value": 1.5, "verified": true, "note": "pending"}}}).
+		AssertOK().AssertJSONPath("data.0.value", 1.5).AssertJSONPath("data.0.verified", true)
+	client.Post("/api/nested", url.Values{"action": {"edit"}, "data[1][value]": {"2.75"}, "data[1][verified]": {"0"}, "data[1][note]": {""}}).
+		AssertOK().AssertJSONPath("data.0.value", 2.75).AssertJSONPath("data.0.verified", false).AssertJSONPath("data.0.note", nil)
+	client.PostJSON("/api/scores", row{"action": "read", "ids": []int{1}}).
+		AssertOK().AssertJSONPath("data.0.value", 1.5).AssertJSONPath("data.0.note", "pending")
+	for _, invalid := range []string{"NaN", "+Inf", "-Inf", "unknown"} {
+		client.Post("/api/scores", url.Values{"action": {"edit"}, "data[1][value]": {invalid}}).
+			AssertOK().AssertJSONPath("fieldErrors.0.name", "value")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"encoding"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -21,6 +22,9 @@ type schema struct {
 // key and deletion marker are never accepted from a submitted row.
 func (e Editor[T]) schema() (schema, error) {
 	typ := reflect.TypeFor[T]()
+	if typ.Kind() != reflect.Struct {
+		return schema{}, fmt.Errorf("editor: expected a model struct, got %s", typ)
+	}
 	id, ok := typ.FieldByName("ID")
 	if !ok {
 		return schema{}, fmt.Errorf("editor: %s needs an ID field", typ)
@@ -124,7 +128,7 @@ func assign(v reflect.Value, raw any) bool {
 		v.SetUint(n)
 	case reflect.Float32, reflect.Float64:
 		n, err := strconv.ParseFloat(text, v.Type().Bits())
-		if err != nil {
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
 			return false
 		}
 		v.SetFloat(n)
