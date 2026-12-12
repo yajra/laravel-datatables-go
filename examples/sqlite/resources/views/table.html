@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="csrf-token" content="{{csrfToken}}">
+    <title>{{.title}} · Laravel DataTables for Go</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="https://cdn.datatables.net/3.1.6/css/dataTables.dataTables.css">
+    {{if .licensed}}<link rel="stylesheet" href="/editor/editor.dataTables.css">{{end}}
+    <link rel="stylesheet" href="/demo.css">
+    <script src="https://cdn.datatables.net/3.1.6/js/dataTables.js"></script>
+    {{if .licensed}}<script src="/editor/dataTables.editor.js"></script>{{end}}
+</head>
+<body>
+    <header class="masthead">
+        <div class="wrap">
+            <a href="/" class="brand">
+                <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+                    <rect width="32" height="32" rx="7" fill="currentColor"/>
+                    <path stroke="#fff" stroke-width="2" stroke-linecap="round" d="M7 9h18M7 16h4m5 0h9M7 23h4m5 0h9"/>
+                </svg>
+                Laravel DataTables <span>for Go</span>
+            </a>
+            <nav aria-label="Demos" class="tabs">
+                <a href="/" {{if eq .page "users"}}aria-current="page"{{end}}>Data sources</a>
+                <a href="/buttons" {{if eq .page "buttons"}}aria-current="page"{{end}}>Buttons</a>
+                <a href="/editor" {{if eq .page "editor"}}aria-current="page"{{end}}>Editor</a>
+            </nav>
+        </div>
+    </header>
+    <main class="wrap" data-page="{{.page}}">
+        <div class="heading">
+            <h1>{{.title}}</h1>
+            {{if eq .page "users"}}
+            <nav class="switch" aria-label="Data source">
+                <a href="/?source=model" {{if eq .source "model"}}aria-current="page"{{end}}>Model</a>
+                <a href="/?source=query" {{if eq .source "query"}}aria-current="page"{{end}}>Query Builder</a>
+                <a href="/?source=collection" {{if eq .source "collection"}}aria-current="page"{{end}}>Collection</a>
+            </nav>
+            {{else if eq .page "editor"}}
+            <nav class="switch" aria-label="Editor users">
+                <a href="/editor" {{if not .trash}}aria-current="page"{{end}}>Active</a>
+                <a href="/editor?trash=1" {{if .trash}}aria-current="page"{{end}}>Trash</a>
+            </nav>
+            {{end}}
+        </div>
+        {{if eq .page "users"}}
+            {{if eq .source "collection"}}
+            <p>Go searches, sorts and pages all 100,000 users in memory.</p>
+            {{else if eq .source "query"}}
+            <p>SQLite filters and sorts 100,000 users. The query builder reads the requested page into Go structs.</p>
+            {{else}}
+            <p>Explore 100,000 users with Laravel models. SQLite handles search, sorting and pagination.</p>
+            {{end}}
+        {{else if eq .page "buttons"}}
+            <p>Search and sort users, then export every matching row across all pages.</p>
+        {{else if not .licensed}}
+            <p>Browse active users and review deleted users in Trash.</p>
+        {{else if .trash}}
+            <p>Select deleted users to restore them or delete them permanently.</p>
+        {{else}}
+            <p>Select users to edit, duplicate or move them to trash. Double-click a name or team to edit it inline.</p>
+        {{end}}
+        <section class="panel" aria-label="Users table">
+            {{if eq .page "editor"}}
+            {{if .licensed}}
+            <div id="editor-actions" data-trash="{{.trash}}" hidden>
+                {{if not .trash}}
+                <button id="create" class="primary">Create user</button>
+                <button id="edit" disabled>Edit</button>
+                <button id="remove" disabled>Move to trash</button>
+                {{end}}
+                <button id="count">Count users</button>
+            </div>
+            {{else}}
+            <p class="notice">Read-only preview. Install your licensed Editor files to enable editing.</p>
+            {{end}}
+            {{end}}
+            <p id="status" role="status" aria-live="polite"></p>
+            {{.datatable_table}}
+        </section>
+        <details>
+            <summary>Set up this example</summary>
+            {{if eq .page "editor"}}
+            <p>Place your licensed DataTables 3 Editor files in the example, then reload the page.</p>
+            <pre><code>examples/sqlite/public/editor/dataTables.editor.js
+examples/sqlite/public/editor/editor.dataTables.css</code></pre>
+            <p>The web route accepts POST submissions with the session's CSRF token. Uploads allow PNG, JPEG and PDF files up to 2 MiB.</p>
+            {{else}}
+            <p>Register <code>datatables.New()</code> in <code>bootstrap/app.go</code>. The server handler for this table uses the following Go code.</p>
+            <pre><code>{{if eq .page "buttons"}}table := datatables.DataTable{
+    HTML: datatables.HTML("users").PostAjax("/buttons").
+        Columns(datatables.Col("id"), datatables.Col("name").RenderText()).
+        Buttons(datatables.Reload(), datatables.Reset(), datatables.CSV("users.csv")),
+    Source: func(d *datatables.DataTables) (datatables.Source, error) {
+        return d.Model(model.Query[User]()).EscapeColumns(), nil
+    },
+}
+return table.Respond(datatables.From(r)){{else}}d := datatables.From(r)
+{{if eq .source "collection"}}rows, err := model.Query[User]().Get(r)
+if err != nil { return web.Fail(err) }
+return d.Collection(rows).Columns(columns()...).EscapeColumns().ToJSON(){{else if eq .source "query"}}return d.Query[User](db.Table("users")).Columns(columns()...).EscapeColumns().ToJSON(){{else}}return d.Model(model.Query[User]()).Columns(columns()...).EscapeColumns().ToJSON(){{end}}{{end}}</code></pre>
+            {{end}}
+            <button id="copy">Copy {{if eq .page "editor"}}paths{{else}}code{{end}}</button>
+            <span role="status" id="copied"></span>
+        </details>
+    </main>
+    <script type="application/json" id="options">{{.datatable_options}}</script>
+    <script type="module" src="/demo.js"></script>
+</body>
+</html>

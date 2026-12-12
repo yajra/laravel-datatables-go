@@ -50,6 +50,16 @@ curl -X POST http://127.0.0.1:8000/api/users \
 {"draw":5,"recordsTotal":2,"recordsFiltered":2,"data":[{"id":2,"name":"Grace","DT_RowIndex":2}]}
 ```
 
+## Run the SQLite demo
+
+From this repository run `./demo` and open [the local app](http://127.0.0.1:18351/). Use `./demo -port 9000` to change the port. The example binds to loopback and loads DataTables 3.1.6 JS and CSS from its CDN.
+
+- **Data sources** compares a Laravel model, a query builder and an in-memory collection over the same 100,000 users. Switch between them and try paging, ordering and search. The page sends POST draws with the session CSRF token. `GET /users/options?source=query` returns the browser configuration.
+- **Buttons** exports the full filtered, ordered result to `users.csv`, reloads a draw or clears search.
+- **Editor** uses a separate three-user table. It opens in read-only mode without the licensed client. To enable the controls, supply your own Editor 3 files at `examples/sqlite/public/editor/dataTables.editor.js` and `examples/sqlite/public/editor/editor.dataTables.css`, then refresh. Try inline edits, duplication, attachments, Trash, restore, permanent deletion and the custom count action.
+
+The example creates `examples/sqlite/database/users.sqlite` on first use. Edits survive restarts. Uploaded files are stored under `examples/sqlite/storage/app/public/editor/`. The sample accepts PNG, JPEG and PDF files up to 2 MiB. It uses a local in-memory session and local-only authorization. Use your own authentication, record scopes and attachment ownership checks in an application.
+
 ## Collections
 
 Use `Collection` for loaded slices of structs or maps. Structs follow their JSON field names. `Paginator` accepts a Laravel paginator and keeps its total without filtering or paging the slice a second time. `For(ctx, input)` accepts an explicit `datatables.Input` in a Laravel job or transaction.
@@ -178,6 +188,10 @@ go mod tidy -diff
 go vet ./...
 go test ./...
 go test -race ./...
+(cd examples/sqlite && go mod tidy -diff && go vet ./... && go test ./... && go test -race ./...)
+node --check public/datatables.js
+node --check examples/sqlite/public/demo.js
+sh -n demo
 ```
 
 The request and response fixtures in `testdata/draws.json` were captured from `yajra/laravel-datatables-oracle` at `3ee68a8` using Laravel 13, SQLite, `addIndexColumn()` and debug mode off.

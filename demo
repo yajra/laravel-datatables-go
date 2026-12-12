@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/examples/sqlite"
+export GOWORK=off
+exec go run . "$@"
