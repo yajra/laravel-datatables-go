@@ -65,7 +65,9 @@ func (t *Table[T]) SetRowID(key string) *Table[T] {
 }
 func (t *Table[T]) SetRowIDUsing(fn func(T) any) *Table[T] { t.rowID = fn; return t }
 func (t *Table[T]) SetRowClass(class string) *Table[T] {
-	return t.SetRowClassUsing(func(T) any { return class })
+	t.rowClass = nil
+	t.rowClassKey = class
+	return t
 }
 func (t *Table[T]) SetRowClassUsing(fn func(T) any) *Table[T] { t.rowClass = fn; return t }
 func (t *Table[T]) SetRowData(values map[string]func(T) any) *Table[T] {
@@ -114,34 +116,51 @@ func jsonKeys[T any]() []string {
 }
 
 func (t *Table[T]) outputKeys(row Row) []string {
+	// Positional output uses struct declaration order or the configured
+	// columns. Go maps otherwise have no defined order.
 	keys := slices.Clone(t.keys)
-	if len(keys) == 0 {
-		for _, c := range t.columns {
-			keys = append(keys, c.data)
-		}
-	}
-	for _, a := range t.adds {
-		if slices.Contains(keys, a.key) {
-			continue
-		}
-		pos := a.position
-		if pos < 0 || pos > len(keys) {
-			pos = len(keys)
-		}
-		keys = slices.Insert(keys, pos, a.key)
-	}
 	if len(t.only) > 0 {
-		keys = slices.Clone(t.only)
+		keys = nil
+		for _, path := range t.only {
+			keys = append(keys, pathParts(path)[0])
+		}
+	} else if len(keys) == 0 {
+		for _, c := range t.columns {
+			keys = append(keys, pathParts(c.data)[0])
+		}
+		if len(keys) == 0 {
+			keys = slices.Sorted(maps.Keys(row))
+		}
 	}
-	for _, k := range slices.Sorted(maps.Keys(row)) {
-		if !slices.Contains(keys, k) && (!t.index || k != t.config.IndexColumn) {
-			keys = append(keys, k)
+	if len(t.only) == 0 {
+		for _, a := range t.adds {
+			key := pathParts(a.key)[0]
+			if prev := slices.Index(keys, key); prev >= 0 {
+				if a.position < 0 && (len(t.keys) > 0 || len(t.columns) > 0 || key != a.key) {
+					continue
+				}
+				keys = slices.Delete(keys, prev, prev+1)
+			}
+			pos := a.position
+			if pos < 0 || pos > len(keys) {
+				pos = len(keys)
+			}
+			keys = slices.Insert(keys, pos, key)
+		}
+	}
+	keys = append(keys, slices.Sorted(maps.Keys(row))...)
+	seen := make(map[string]bool, len(row))
+	unique := keys[:0]
+	for _, key := range keys {
+		if _, ok := row[key]; ok && !seen[key] && (!t.index || key != t.config.IndexColumn) {
+			unique = append(unique, key)
+			seen[key] = true
 		}
 	}
 	if t.index {
-		keys = append(keys, t.config.IndexColumn)
+		unique = append(unique, t.config.IndexColumn)
 	}
-	return keys
+	return unique
 }
 
 // Use one JSON stream per draw. Each Encode appends a newline-delimited
@@ -175,6 +194,33 @@ func (c rowCodec) asRow(value any) (Row, error) {
 	return row, nil
 }
 
+// Normalize named types, maps, slices and structs returned by callbacks
+// before editing nested fields or escaping them. Callback results may be
+// shared between rows or requests and must never be modified in place.
+func (c rowCodec) value(v any) (any, error) {
+	switch v.(type) {
+	case nil, string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return v, nil
+	}
+	if err := c.enc.Encode(v); err != nil {
+		return nil, err
+	}
+	var out any
+	if err := c.dec.Decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c rowCodec) put(row Row, key string, v any) error {
+	value, err := c.value(v)
+	if err != nil {
+		return fmt.Errorf("datatables: %s: %w", key, err)
+	}
+	setPath(row, key, value)
+	return nil
+}
+
 func (t *Table[T]) format(codec rowCodec, item T, export bool) (Row, error) {
 	if t.process != nil {
 		t.process(&item)
@@ -184,23 +230,44 @@ func (t *Table[T]) format(codec rowCodec, item T, export bool) (Row, error) {
 		return nil, err
 	}
 	for _, a := range t.adds {
-		row[a.key] = a.value(item)
+		if err := codec.put(row, a.key, a.value(item)); err != nil {
+			return nil, err
+		}
 	}
 	for _, edit := range t.edits {
 		if !t.index || edit.key != t.config.IndexColumn {
-			setPath(row, edit.key, edit.value(item))
+			if err := codec.put(row, edit.key, edit.value(item)); err != nil {
+				return nil, err
+			}
 		}
 	}
-	if t.rowID != nil {
-		row["DT_RowId"] = t.rowID(item)
-	} else if t.rowIDKey != "" {
-		row["DT_RowId"] = get(row, t.rowIDKey)
+	for _, attr := range []struct {
+		name, key string
+		fn        func(T) any
+	}{
+		{"DT_RowId", t.rowIDKey, t.rowID}, {"DT_RowClass", t.rowClassKey, t.rowClass},
+	} {
+		var value any
+		if attr.fn != nil {
+			value = attr.fn(item)
+		} else if attr.key != "" {
+			value = get(row, attr.key)
+			if value == nil {
+				value = attr.key
+			}
+		} else {
+			continue
+		}
+		if err := codec.put(row, attr.name, value); err != nil {
+			return nil, err
+		}
 	}
-	if t.rowClass != nil {
-		row["DT_RowClass"] = t.rowClass(item)
+	if err := metadata(codec, row, "DT_RowData", t.rowData, item); err != nil {
+		return nil, err
 	}
-	metadata(row, "DT_RowData", t.rowData, item)
-	metadata(row, "DT_RowAttr", t.rowAttr, item)
+	if err := metadata(codec, row, "DT_RowAttr", t.rowAttr, item); err != nil {
+		return nil, err
+	}
 	if len(t.only) > 0 {
 		selected := Row{}
 		for _, key := range t.only {
@@ -222,20 +289,20 @@ func (t *Table[T]) format(codec rowCodec, item T, export bool) (Row, error) {
 	return row, nil
 }
 
-func metadata[T any](row Row, key string, values map[string]func(T) any, item T) {
+func metadata[T any](codec rowCodec, row Row, key string, values map[string]func(T) any, item T) error {
 	if len(values) == 0 {
-		return
+		return nil
 	}
 	data := Row{}
 	for k, fn := range values {
 		data[k] = fn(item)
 	}
-	row[key] = data
+	return codec.put(row, key, data)
 }
 
-func (t *Table[T]) numberRow(row Row, n int, item T, export bool) {
+func (t *Table[T]) numberRow(codec rowCodec, row Row, n int, item T, export bool) error {
 	if !t.index {
-		return
+		return nil
 	}
 	key := t.config.IndexColumn
 	var v any = n
@@ -247,18 +314,29 @@ func (t *Table[T]) numberRow(row Row, n int, item T, export bool) {
 	if t.indexEdit != nil {
 		v = t.indexEdit(n, item)
 	}
+	v, err := codec.value(v)
+	if err != nil {
+		return err
+	}
 	if !export {
 		v = t.config.escape(v, key)
 	}
 	row[key] = v
+	return nil
 }
 
 var entities = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&#039;")
 
 func (c Config) escape(v any, path string) any {
+	if slices.Contains(c.Raw, path) {
+		return v
+	}
+	if c.Escape != nil && (slices.Contains(c.Escape, path) || slices.Contains(c.Escape, "*")) {
+		c.Escape = nil
+	}
 	switch x := v.(type) {
 	case string:
-		if (c.Escape == nil || slices.Contains(c.Escape, path) || slices.Contains(c.Escape, "*")) && !slices.Contains(c.Raw, path) {
+		if c.Escape == nil {
 			return entities.Replace(x)
 		}
 	case Row:
@@ -317,6 +395,10 @@ func get(row Row, path string) any {
 }
 
 func setPath(row Row, path string, v any) {
+	if !strings.Contains(path, ".") {
+		row[path] = v
+		return
+	}
 	parts := pathParts(path)
 	for _, key := range parts[:len(parts)-1] {
 		child, ok := row[key].(Row)
@@ -330,10 +412,17 @@ func setPath(row Row, path string, v any) {
 }
 
 func removePath(row Row, path string) {
-	delete(row, path)
-	if parent, key, nested := strings.Cut(path, "."); nested {
-		if child, ok := row[parent].(Row); ok {
-			removePath(child, key)
-		}
+	if !strings.Contains(path, ".") {
+		delete(row, path)
+		return
 	}
+	parts := pathParts(path)
+	for _, key := range parts[:len(parts)-1] {
+		child, ok := row[key].(Row)
+		if !ok {
+			return
+		}
+		row = child
+	}
+	delete(row, parts[len(parts)-1])
 }

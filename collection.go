@@ -85,7 +85,9 @@ func (t *Table[T]) collect(export bool) ([]Row, error) {
 	data := make([]Row, len(entries))
 	first := t.input.start() + 1
 	for i, e := range entries {
-		t.numberRow(e.row, first+i, e.item, export)
+		if err := t.numberRow(codec, e.row, first+i, e.item, export); err != nil {
+			return nil, err
+		}
 		data[i] = e.row
 	}
 	return data, nil

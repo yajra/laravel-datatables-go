@@ -32,7 +32,7 @@ type Table[T any] struct {
 	adds, edits                                  []change[T]
 	only                                         []string
 	rowID, rowClass                              func(T) any
-	rowIDKey                                     string
+	rowIDKey, rowClassKey                        string
 	rowData, rowAttr                             map[string]func(T) any
 	indexEdit                                    func(int, T) any
 	filter                                       func(Row) bool
@@ -139,7 +139,9 @@ func (t *Table[T]) formatPage(rows []T, export bool) ([]Row, error) {
 		if err != nil {
 			return nil, err
 		}
-		t.numberRow(row, first+i, item, export)
+		if err := t.numberRow(codec, row, first+i, item, export); err != nil {
+			return nil, err
+		}
 		out = append(out, row)
 	}
 	return out, nil
@@ -155,8 +157,7 @@ func (t *Table[T]) Make(objects bool) *web.Response {
 	if err != nil {
 		return t.failure(err)
 	}
-	if !objects {
-		data := out["data"].([]Row)
+	if data, ok := out["data"].([]Row); !objects && ok {
 		positional := make([]any, len(data))
 		for i, row := range data {
 			positional[i] = t.positional(row)

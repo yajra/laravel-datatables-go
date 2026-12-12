@@ -244,3 +244,56 @@ func TestCollectionPageKeepsCountsAndCallbacks(t *testing.T) {
 		t.Fatalf("visited %d of %d: %v", n, len(f.Rows), err)
 	}
 }
+
+func TestComputedObjectsAreIsolatedAndEscaped(t *testing.T) {
+	type label string
+	type detail struct {
+		Label string `json:"label"`
+	}
+	supplied := dt.Row{"nested": dt.Row{"name": "<original>"}, "flags": []string{"<flag>"}}
+	client := testApp(t, func(r *web.Request) *web.Response {
+		return dt.From(r).Collection([]dt.Row{{"id": 1, "class": "selected"}}).
+			AddColumn("shared", func(dt.Row) any { return supplied }).
+			AddColumn("details.badge", func(dt.Row) any { return detail{Label: "<typed>"} }).
+			AddColumn("details.raw", func(dt.Row) any { return "<b>OK</b>" }).
+			EditColumn("shared.nested.name", func(dt.Row) any { return label("<edited>") }).
+			SetRowClass("class").SetRowID("id").
+			AddRowData("meta", func(dt.Row) any { return map[string]string{"title": "<title>"} }).
+			MergeRawColumns("details.raw").
+			EditIndexColumn(func(int, dt.Row) any { return label("<index>") }).ToJSON()
+	})
+	for range 2 {
+		client.GetJSON("/api/users").AssertOK().AssertJSONPath("data.0.shared.nested.name", "&lt;edited&gt;").
+			AssertJSONPath("data.0.shared.flags.0", "&lt;flag&gt;").AssertJSONPath("data.0.details.badge.label", "&lt;typed&gt;").
+			AssertJSONPath("data.0.details.raw", "<b>OK</b>").AssertJSONPath("data.0.DT_RowClass", "selected").
+			AssertJSONPath("data.0.DT_RowData.meta.title", "&lt;title&gt;").AssertJSONPath("data.0.DT_RowIndex", "&lt;index&gt;")
+	}
+	if supplied["nested"].(dt.Row)["name"] != "<original>" {
+		t.Fatalf("callback input changed: %#v", supplied)
+	}
+	if _, err := dt.For(client.Context(), dt.Input{}).Collection([]dt.Row{{"id": 1}}).
+		AddColumn("invalid", func(dt.Row) any { return make(chan int) }).ToArray(); err == nil {
+		t.Error("expected an error for an invalid computed object")
+	}
+}
+
+func TestPositionalNestedProjectionAndAliases(t *testing.T) {
+	rows := []dt.Row{{"id": 1, "detail": dt.Row{"name": "Ada", "age": 30}, "label.raw": "<A>", "hide.me": true}}
+	client := testApp(t, func(r *web.Request) *web.Response {
+		table := dt.From(r).Collection(rows)
+		if r.URL.Query().Has("replace") {
+			return table.With("data", []string{"custom"}).Make(false)
+		}
+		if r.URL.Query().Has("all") {
+			return table.RemoveColumn(`hide\.me`).ToJSON()
+		}
+		return table.Only("detail.name", "id", "detail.age", `label\.raw`).AddIndexColumn().Make(false)
+	})
+	client.GetJSON("/api/users").AssertExactJSON(dt.Row{
+		"draw": 0, "recordsTotal": 1, "recordsFiltered": 1, "data": []any{[]any{dt.Row{"name": "Ada", "age": 30}, 1, "&lt;A&gt;", 1}},
+	})
+	client.GetJSON("/api/users?replace").AssertOK().AssertJSONPath("data.0", "custom")
+	if res := client.GetJSON("/api/users?all").AssertOK(); strings.Contains(res.Body, "hide.me") {
+		t.Error(res.Body)
+	}
+}
