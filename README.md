@@ -61,6 +61,43 @@ Query strings, URL-encoded forms and JSON bodies use the DataTables protocol. Bo
 - `DATATABLES_MAX_LENGTH` limits a draw, including `length=-1` or omitted bounds. Zero means unlimited. `IgnoreMaxLength()` applies to one table. `DATATABLES_INDEX_COLUMN` defaults to `DT_RowIndex`.
 - `DATATABLES_ERROR` sets a friendly error message. An empty setting delegates errors to Laravel in production. Use `throw` to always delegate. Disable application debug mode in production.
 
+## Models and SQL queries
+
+Choose your database driver in the application. Each example uses the current Laravel request for counts and row retrieval. Pass an unpaged builder with the application's constraints already applied.
+
+```go
+// model.Query keeps the model's relationships and scoped query.
+return datatables.From(r).Model(model.Query[User]().WhereEq("active", true)).
+    Columns(datatables.Col("id"), datatables.Col("name")).
+    AddIndexColumn().ToJSON()
+
+// Query[Summary] uses the db package's typed scan for the page.
+type Summary struct {
+    ID   int64  `json:"id"`
+    Name string `json:"name"`
+}
+return datatables.From(r).Query[Summary](db.Table("users").Select("id", "name")).
+    Columns(datatables.Col("id"), datatables.Col("name")).ToJSON()
+```
+
+The database handles search, multi-column ordering, limits and offsets. A requested order replaces the builder's existing order. Without an active sort the original order remains. Unfiltered draws reuse the total. `SetTotalRecords`, `SetFilteredRecords` and `SkipTotalRecords` avoid unnecessary counts. The SQL engines include the PHP response field `disableOrdering`.
+
+Use `Columns` on public endpoints to pin browser positions to known server fields. With no definitions, the model engine checks submitted names against model fields, and the query engine accepts qualified SQL identifiers. Neither field selection nor the search blacklist hides response data. Restrict the projection, use JSON tags or call `Only` to hide fields.
+
+Configure SQL hooks before common formatting methods. For example, search a loaded relationship with a typed Laravel query.
+
+```go
+return datatables.From(r).Model(model.Query[User]().With("posts")).
+    Columns(datatables.Col("name"), datatables.Col("posts.title").Orderable(false)).
+    FilterColumn("posts.title", func(q *model.Builder[User], term string) *model.Builder[User] {
+        return q.WhereHas("posts", func(posts *model.Builder[Post]) *model.Builder[Post] {
+            return posts.WhereLike("title", "%"+term+"%", false)
+        })
+    }).ToJSON()
+```
+
+`FilterColumn` gets the original search term. Use it for database-specific regular expressions. `OrderColumn` receives a `db.Direction`. A custom `Filter` can keep or replace global search, and `Order` replaces all sorting. `WithQuery` computes metadata on the final page query.
+
 ## Checks
 
 ```sh
@@ -73,5 +110,7 @@ go test -race ./...
 ```
 
 The request and response fixtures in `testdata/draws.json` were captured from `yajra/laravel-datatables-oracle` at `3ee68a8` using Laravel 13, SQLite, `addIndexColumn()` and debug mode off.
+
+The database tests use in-memory SQLite by default. Set `DATATABLES_TEST_DATABASE_URL` to a dedicated PostgreSQL, MariaDB or MySQL test database to exercise that driver with session-local temporary tables.
 
 [MIT license](LICENSE.md)

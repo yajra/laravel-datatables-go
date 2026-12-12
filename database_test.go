@@ -1,0 +1,204 @@
+package datatables_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	dt "github.com/yajra/laravel-datatables-go"
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/mysql"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+)
+
+func databaseClient(t *testing.T, handler web.Handler) (*laraveltest.Client, *[]string) {
+	t.Helper()
+	url := os.Getenv("DATATABLES_TEST_DATABASE_URL")
+	if url == "" {
+		url = "sqlite::memory:"
+	}
+	var queries []string
+	client := laraveltest.New(t, laravel.Options{
+		Drivers:       []db.Driver{sqlite.Driver, postgres.Driver, mysql.Driver},
+		Packages:      []laravel.Package{dt.New()},
+		QueryListener: func(_ context.Context, q db.ExecutedQuery) { queries = append(queries, strings.ToLower(q.SQL)) },
+		Routes: laravel.Routes{API: func(router *routing.Router, _ *config.Config) {
+			router.Post("/users", handler)
+			router.Get("/users", handler)
+		}},
+	}, laraveltest.Env(map[string]string{"DATABASE_URL": url, "DB_MAX_CONNECTIONS": "1", "APP_DEBUG": "false"}))
+	ctx := client.Context()
+	if _, err := db.Exec(ctx, "create temporary table users (id integer primary key, name varchar(100), color varchar(100))"); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range baseline(t).Rows {
+		if err := db.Table("users").Insert(ctx, db.Values{"id": u.ID, "name": u.Name, "color": u.Color}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Table("users").Insert(ctx, db.Values{"id": 7, "name": "Ada outside the scope", "color": "Blue"}); err != nil {
+		t.Fatal(err)
+	}
+	queries = nil
+	return client, &queries
+}
+
+func TestSQLParity(t *testing.T) {
+	for _, source := range []string{"query", "model"} {
+		for name, tc := range baseline(t).Cases {
+			t.Run(source+"/"+name, func(t *testing.T) {
+				client, queries := databaseClient(t, func(r *web.Request) *web.Response {
+					if source == "query" {
+						return dt.From(r).Query[user](db.Table("users").WhereLe("id", 6).OrderByDesc("id")).AddIndexColumn().ToJSON()
+					}
+					return dt.From(r).Model(model.Query[user]().WhereLe("id", 6).OrderByDesc("id")).AddIndexColumn().ToJSON()
+				})
+				tc.Want["disableOrdering"] = false
+				client.PostJSON("/api/users", tc.Input).AssertOK().AssertExactJSON(tc.Want)
+				if name == "global" {
+					if len(*queries) != 3 {
+						t.Fatalf("expected two counts and one page: %v", *queries)
+					}
+					sql := *queries
+					if !strings.Contains(sql[0], "count(") || strings.Contains(sql[0], "like") || !strings.Contains(sql[1], "count(") || !strings.Contains(sql[1], "like") {
+						t.Fatalf("counts not scoped correctly: %v", sql)
+					}
+					for _, part := range []string{"where", "like", "order by", "desc", "limit", "offset"} {
+						if !strings.Contains(sql[2], part) {
+							t.Errorf("missing %q in %s", part, sql[2])
+						}
+					}
+				}
+				if name == "second" && len(*queries) != 2 {
+					t.Fatalf("extra unfiltered count: %v", *queries)
+				}
+			})
+		}
+	}
+}
+
+func TestSQLHooksAndCounts(t *testing.T) {
+	client, sql := databaseClient(t, func(r *web.Request) *web.Response {
+		table := dt.From(r).Model(model.Query[user]().WhereLe("id", 6)).
+			Columns(dt.Col("label"), dt.Col("color")).
+			FilterColumn("label", func(q *model.Builder[user], term string) *model.Builder[user] {
+				return q.WhereLike("name", term+"%", false)
+			}).
+			OrderColumn("label", func(q *model.Builder[user], dir db.Direction) *model.Builder[user] {
+				return q.OrderByDirection("id", dir)
+			}).
+			AddColumn("label", func(u user) any { return u.Name + "!" }).Only("label")
+		switch r.URL.Query().Get("mode") {
+		case "known":
+			table.SetTotalRecords(0).SetFilteredRecords(0)
+		case "skip":
+			table.SkipTotalRecords()
+		}
+		return table.ToJSON()
+	})
+	in := dt.Row{"columns": []dt.Row{{"data": "password", "search": dt.Row{"value": "Ad", "regex": true}}}, "order": []dt.Order{{Column: 0, Dir: "desc"}}}
+	client.PostJSON("/api/users?mode=known", in).AssertOK().AssertExactJSON(dt.Row{
+		"draw": 0, "disableOrdering": false, "recordsTotal": 0, "recordsFiltered": 0, "data": []dt.Row{{"label": "Adam!"}, {"label": "Ada!"}},
+	})
+	if len(*sql) != 1 {
+		t.Fatalf("unexpected counts: %v", *sql)
+	}
+	*sql = nil
+	client.PostJSON("/api/users?mode=skip", in).AssertOK().AssertJSONPath("recordsTotal", 2).AssertJSONPath("recordsFiltered", 2)
+	if len(*sql) != 2 {
+		t.Fatalf("expected just a filtered count: %v", *sql)
+	}
+	client.PostJSON("/api/users", dt.Row{"search": dt.Search{Value: "Ad Blue"}}).AssertJSONCount("data", 1).AssertJSONPath("data.0.label", "Ada!")
+}
+
+func TestSQLConstraintsAndInput(t *testing.T) {
+	client, _ := databaseClient(t, func(r *web.Request) *web.Response {
+		return dt.From(r).Model(model.Query[user]().WhereEq("id", 2).OrWhereEq("id", 5)).ToJSON()
+	})
+	client.GetJSON("/api/users?columns[0][data]=users.name&search[value]=ad").AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.id", 5)
+	client.GetJSON("/api/users?columns[0][data]=unknown&order[0][column]=0").AssertOK().AssertJSONCount("data", 2)
+	client.GetJSON("/api/users?columns[0][data]=name%28%29").AssertBadRequest()
+	client.GetJSON("/api/users?columns[0][data]=name&columns[0][search][regex]=true&columns[0][search][value]=A").AssertBadRequest()
+}
+
+func TestSQLTransactionAndAggregation(t *testing.T) {
+	client, _ := databaseClient(t, func(r *web.Request) *web.Response {
+		type group struct {
+			Color *string `json:"color"`
+			Total int     `json:"total"`
+		}
+		q := db.Table("users").Select("color").SelectRaw("count(*) as total").GroupBy("color")
+		return dt.From(r).Query[group](q).
+			Filter(func(q *db.Query) *db.Query { return q.WhereNotNull("color") }, false).
+			Order(func(q *db.Query) *db.Query { return q.OrderByDesc("total") }).
+			WithQuery("groups", func(ctx context.Context, q *db.Query) (any, error) { return q.Count(ctx) }).
+			ToJSON()
+	})
+	client.GetJSON("/api/users").AssertOK().AssertJSONPath("recordsTotal", 3).AssertJSONPath("recordsFiltered", 2).AssertJSONPath("groups", 2).AssertJSONPath("data.0.total", 4)
+	ctx := client.Context()
+	rollback := errors.New("rollback test")
+	err := db.Transaction(ctx, func(tx context.Context) error {
+		if err := db.Table("users").Insert(tx, db.Values{"id": 8, "name": "In progress"}); err != nil {
+			return err
+		}
+		out, err := dt.For(tx, dt.Input{}).Model(model.Query[user]().WhereEq("id", 8)).ToArray()
+		if err != nil {
+			return err
+		}
+		if out["recordsTotal"] != 1 {
+			t.Error("transaction not visible")
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatal(err)
+	}
+	client.AssertDatabaseCount("users", 7)
+}
+
+type author struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Posts []post `json:"posts" model:"has_many,foreign_key=user_id"`
+}
+
+func (author) TableName() string { return "users" }
+
+type post struct {
+	ID     int    `json:"id"`
+	UserID int    `json:"user_id"`
+	Title  string `json:"title"`
+}
+
+func TestEagerLoadedRelation(t *testing.T) {
+	client, queries := databaseClient(t, func(r *web.Request) *web.Response {
+		query := model.Query[author]().WhereLe("id", 6).With("posts")
+		return dt.From(r).Model(query).
+			FilterColumn("posts.title", func(q *model.Builder[author], term string) *model.Builder[author] {
+				return q.WhereHas("posts", func(posts *model.Builder[post]) *model.Builder[post] {
+					return posts.WhereLike("title", "%"+term+"%", false)
+				})
+			}).ToJSON()
+	})
+	ctx := client.Context()
+	if _, err := db.Exec(ctx, "create temporary table posts (id integer primary key, user_id integer, title varchar(100))"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Table("posts").Insert(ctx, db.Values{"id": 10, "user_id": 2, "title": "Go & PHP"}, db.Values{"id": 11, "user_id": 7, "title": "Go elsewhere"}); err != nil {
+		t.Fatal(err)
+	}
+	*queries = nil
+	client.GetJSON("/api/users?columns[0][data]=posts.title&search[value]=Go&start=0&length=1").AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.id", 2).AssertJSONPath("data.0.posts.0.title", "Go &amp; PHP")
+	if len(*queries) != 4 {
+		t.Fatalf("expected two counts, one select, one eager load: %v", *queries)
+	}
+}
