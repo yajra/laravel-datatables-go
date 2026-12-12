@@ -60,7 +60,7 @@ func (s *SQLTable[T, Q]) applyControls(q Q, fields []field) (Q, bool) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.panes)) {
 		values, ok := s.input.SearchPanes[name]
-		if !ok || !s.config.allows(name) {
+		if !ok || !s.config.allows(name, name, true) {
 			continue
 		}
 		q = q.Scope(func(inner Q) Q {

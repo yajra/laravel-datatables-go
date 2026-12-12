@@ -105,14 +105,24 @@ type field struct {
 	searchable, orderable bool
 }
 
-func (c Config) allows(name string) bool {
+func (c Config) denied(name string) bool {
 	key := name[strings.LastIndexByte(name, '.')+1:]
 	for _, denied := range c.Blacklist {
 		if strings.EqualFold(denied, name) || strings.EqualFold(denied, key) {
-			return false
+			return true
 		}
 	}
-	return c.Whitelist == nil || slices.Contains(c.Whitelist, name) || slices.Contains(c.Whitelist, "*")
+	return false
+}
+
+func (c Config) allows(name, data string, serverDefined bool) bool {
+	if name == "" || c.denied(name) || (data != name && c.denied(data)) {
+		return false
+	}
+	// A configured alias is trusted. A browser-supplied alias cannot grant
+	// permission to search or order a different SQL column.
+	return c.Whitelist == nil || slices.Contains(c.Whitelist, "*") || slices.Contains(c.Whitelist, name) ||
+		(serverDefined && slices.Contains(c.Whitelist, data))
 }
 
 // Server definitions bind each client index to its source. The browser can
@@ -151,7 +161,7 @@ func (t *Table[T]) fields() []field {
 				f.data = client.Name
 			}
 		}
-		if f.name == "" || !t.config.allows(f.name) || (f.data != f.name && !t.config.allows(f.data)) {
+		if !t.config.allows(f.name, f.data, len(t.columns) > 0) {
 			f.searchable = false
 			f.orderable = false
 		}

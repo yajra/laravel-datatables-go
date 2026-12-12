@@ -205,3 +205,26 @@ func TestEagerLoadedRelation(t *testing.T) {
 		t.Fatalf("expected two counts, one select, one eager load: %v", *queries)
 	}
 }
+
+func TestQualifiedColumnPermissions(t *testing.T) {
+	client, _ := databaseClient(t, func(r *web.Request) *web.Response {
+		table := dt.From(r).Model(model.Query[user]().WhereLe("id", 6))
+		mode := r.URL.Query().Get("mode")
+		if mode == "browser" {
+			return table.Whitelist("name").ToJSON()
+		}
+		table.Columns(dt.Col("name").Name("users.name"))
+		if mode == "denied" {
+			return table.Whitelist("users.name").Blacklist("name").ToJSON()
+		}
+		return table.Whitelist(mode).ToJSON()
+	})
+	for _, name := range []string{"name", "users.name"} {
+		client.GetJSON("/api/users?mode="+name+"&columns[0][data]=color&search[value]=Grace").
+			AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.id", 2)
+	}
+	// Browser aliases must never grant access to an unlisted SQL name.
+	client.GetJSON("/api/users?mode=browser&columns[0][data]=name&columns[0][name]=color&search[value]=Red").
+		AssertOK().AssertJSONPath("recordsFiltered", 6)
+	client.GetJSON("/api/users?mode=denied&search[value]=Grace").AssertOK().AssertJSONPath("recordsFiltered", 6)
+}

@@ -297,3 +297,17 @@ func TestPositionalNestedProjectionAndAliases(t *testing.T) {
 		t.Error(res.Body)
 	}
 }
+
+func TestConfigUsesRegistrationSnapshot(t *testing.T) {
+	whitelist, raw := []string{"name"}, []string{"action"}
+	client := testApp(t, func(r *web.Request) *web.Response {
+		return dt.From(r).Collection([]dt.Row{{"name": "<Ada>"}, {"name": "Grace"}}).ToJSON()
+	}, func(cfg *dt.Config) {
+		cfg.Whitelist = whitelist
+		cfg.Raw = raw
+	})
+	whitelist[0] = "other"
+	raw[0] = "name"
+	client.GetJSON("/api/users?columns[0][data]=name&search[value]=Ada").
+		AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.name", "&lt;Ada&gt;")
+}

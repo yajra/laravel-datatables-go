@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	laravel "go.laravel.com"
@@ -57,6 +58,12 @@ func (p *Package) Register(app *laravel.Registrar) error {
 	if strings.TrimSpace(cfg.IndexColumn) == "" {
 		return fmt.Errorf("datatables: DATATABLES_INDEX_COLUMN cannot be empty")
 	}
+	// The caller may reuse the configuration inputs for other applications.
+	cfg.Whitelist = slices.Clone(cfg.Whitelist)
+	cfg.Blacklist = slices.Clone(cfg.Blacklist)
+	cfg.Raw = slices.Clone(cfg.Raw)
+	cfg.Escape = slices.Clone(cfg.Escape)
+	cfg.Excess = slices.Clone(cfg.Excess)
 	cfg.Headers = maps.Clone(cfg.Headers)
 	// A new service on every registration keeps applications independent,
 	// including Laravel's separate migration registration pass.

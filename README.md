@@ -92,7 +92,7 @@ return datatables.From(r).Query[Summary](db.Table("users").Select("id", "name"))
 
 The database handles search, multi-column ordering, limits and offsets. A requested order replaces the builder's existing order. Without an active sort the original order remains. Unfiltered draws reuse the total. `SetTotalRecords`, `SetFilteredRecords` and `SkipTotalRecords` avoid unnecessary counts. The SQL engines include the PHP response field `disableOrdering`.
 
-Use `Columns` on public endpoints to pin browser positions to known server fields. With no definitions, the model engine checks submitted names against model fields, and the query engine accepts qualified SQL identifiers. Neither field selection nor the search blacklist hides response data. Restrict the projection, use JSON tags or call `Only` to hide fields.
+Use `Columns` on public endpoints to pin browser positions to known server fields. With no definitions, the model engine checks submitted names against model fields, and the query engine accepts qualified SQL identifiers. Use `Whitelist` to limit search and ordering to specific names. For a server column like `Col("name").Name("users.name")`, either name works. A browser alias cannot authorize a different SQL field. The default blacklist excludes `password` and `remember_token` from search and ordering. To limit response data, restrict the projection, use JSON tags or call `Only`.
 
 Configure SQL hooks before common formatting methods. For example, search a loaded relationship with a typed Laravel query.
 
