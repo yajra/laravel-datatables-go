@@ -124,13 +124,18 @@ func (t *Table[T]) run(export bool) ([]Row, error) {
 	if err != nil {
 		return nil, err
 	}
+	return t.formatPage(rows, export)
+}
+
+func (t *Table[T]) formatPage(rows []T, export bool) ([]Row, error) {
+	codec := newRowCodec()
 	out := make([]Row, 0, len(rows))
 	first := t.input.start() + 1
 	for i, item := range rows {
 		if err := t.ctx.Err(); err != nil {
 			return nil, err
 		}
-		row, err := t.format(item, export)
+		row, err := t.format(codec, item, export)
 		if err != nil {
 			return nil, err
 		}

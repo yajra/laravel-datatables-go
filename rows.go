@@ -144,17 +144,29 @@ func (t *Table[T]) outputKeys(row Row) []string {
 	return keys
 }
 
-// Serialize through the same JSON tags as the application, without coercing
-// large integer identifiers to float64 or mutating shared maps and slices.
-func asRow(value any) (Row, error) {
-	encoded, err := json.Marshal(value)
-	if err != nil {
+// Use one JSON stream per draw. Each Encode appends a newline-delimited
+// value for the paired decoder. This honors application tags and marshalers
+// and keeps large integer identifiers intact without allocating a decoder
+// and its input buffer for every row.
+type rowCodec struct {
+	enc *json.Encoder
+	dec *json.Decoder
+}
+
+func newRowCodec() rowCodec {
+	b := new(bytes.Buffer)
+	c := rowCodec{json.NewEncoder(b), json.NewDecoder(b)}
+	c.enc.SetEscapeHTML(false)
+	c.dec.UseNumber()
+	return c
+}
+
+func (c rowCodec) asRow(value any) (Row, error) {
+	if err := c.enc.Encode(value); err != nil {
 		return nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(encoded))
-	dec.UseNumber()
 	var row Row
-	if err = dec.Decode(&row); err != nil {
+	if err := c.dec.Decode(&row); err != nil {
 		return nil, fmt.Errorf("datatables: expected an object row: %w", err)
 	}
 	if row == nil {
@@ -163,11 +175,11 @@ func asRow(value any) (Row, error) {
 	return row, nil
 }
 
-func (t *Table[T]) format(item T, export bool) (Row, error) {
+func (t *Table[T]) format(codec rowCodec, item T, export bool) (Row, error) {
 	if t.process != nil {
 		t.process(&item)
 	}
-	row, err := asRow(item)
+	row, err := codec.asRow(item)
 	if err != nil {
 		return nil, err
 	}

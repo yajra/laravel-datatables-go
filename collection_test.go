@@ -194,3 +194,53 @@ func TestNestedAndPositional(t *testing.T) {
 		t.Fatal("mutated nested input")
 	}
 }
+
+func TestCollectionStreamAndNaturalOrder(t *testing.T) {
+	client := testApp(t, func(r *web.Request) *web.Response { return web.JSON(nil) })
+	const last = ^uint64(0)
+	rows := []dt.Row{
+		{"id": last, "name": "Équipe10", "body": strings.Repeat("x", 65536)},
+		{"id": last - 1, "name": "équipe2", "body": "<note>"},
+		{"id": last - 2, "name": "Équipe2", "body": nil},
+	}
+	input := dt.Input{Columns: []dt.InputColumn{{Data: "name"}}, Order: []dt.Order{{Column: 0, Dir: "asc"}}}
+	draw := func(in dt.Input) []dt.Row {
+		t.Helper()
+		out, err := dt.For(client.Context(), in).Collection(rows).ToArray()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out["data"].([]dt.Row)
+	}
+	data := draw(input)
+	if data[0]["body"] != "&lt;note&gt;" || data[1]["body"] != nil || data[2]["body"] != rows[0]["body"] {
+		t.Fatal("unstable order or corrupt stream")
+	}
+	input.Columns[0].Data = "id"
+	data = draw(input)
+	for i, row := range data {
+		if fmt.Sprint(row["id"]) != fmt.Sprint(last-2+uint64(i)) {
+			t.Errorf("ID %d lost precision or order: %v", i, row["id"])
+		}
+	}
+}
+
+func TestCollectionPageKeepsCountsAndCallbacks(t *testing.T) {
+	f := baseline(t)
+	client := testApp(t, func(r *web.Request) *web.Response { return web.JSON(nil) })
+	d := dt.For(client.Context(), dt.Input{Start: 21, Length: 2})
+	page := d.Collection(f.Rows).SetOffset(20).SetTotalRecords(101).SetFilteredRecords(80).AddIndexColumn()
+	result, err := page.ToArray()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := result["data"].([]dt.Row)
+	if result["recordsTotal"] != 101 || result["recordsFiltered"] != 80 || len(data) != 2 || data[0]["name"] != "Grace" || data[1]["DT_RowIndex"] != 23 {
+		t.Fatalf("pre-sliced page: %#v", result)
+	}
+	n := 0
+	_, err = d.Collection(f.Rows).ProcessWith(func(*user) { n++ }).ToArray()
+	if err != nil || n != len(f.Rows) {
+		t.Fatalf("visited %d of %d: %v", n, len(f.Rows), err)
+	}
+}

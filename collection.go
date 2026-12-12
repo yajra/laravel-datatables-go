@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"go.laravel.com/web"
 )
@@ -32,31 +34,32 @@ func (t *Table[T]) collect(export bool) ([]Row, error) {
 	if err != nil {
 		return nil, err
 	}
+	// An ordinary page needs only the requested slice. If row callbacks
+	// exist, still run them for every item just like the PHP processor.
+	ordered := t.compare != nil || len(t.input.Order) > 0
+	callbacks := t.process != nil || len(t.adds)+len(t.edits)+len(t.rowData)+len(t.rowAttr) > 0 || t.rowID != nil || t.rowClass != nil
+	if !ordered && match == nil && !callbacks {
+		t.collectionCounts(len(t.rows))
+		start, end := t.window(len(t.rows), export)
+		return t.formatPage(t.rows[start:end], export)
+	}
+	codec := newRowCodec()
 	entries := make([]entry[T], 0, len(t.rows))
 	for _, item := range t.rows {
 		if err := t.ctx.Err(); err != nil {
 			return nil, err
 		}
-		row, err := t.format(item, export)
+		row, err := t.format(codec, item, export)
 		if err != nil {
 			return nil, err
 		}
-		if !t.paginated && !match(row) {
+		if !t.paginated && match != nil && !match(row) {
 			continue
 		}
 		entries = append(entries, entry[T]{item, row})
 	}
-	if t.filtered == nil {
-		if t.paginated {
-			t.SetFilteredRecords(*t.total)
-		} else {
-			t.SetFilteredRecords(len(entries))
-		}
-	}
-	if t.skipTotal {
-		t.total = t.filtered
-	}
-	if t.compare != nil || len(t.input.Order) > 0 {
+	t.collectionCounts(len(entries))
+	if ordered {
 		slices.SortStableFunc(entries, func(a, b entry[T]) int {
 			if t.compare != nil {
 				return t.compare(a.row, b.row)
@@ -77,16 +80,8 @@ func (t *Table[T]) collect(export bool) ([]Row, error) {
 			return 0
 		})
 	}
-	if start, length := t.input.bounds(t.config.MaxLength); !export && !t.skipPaging && length > 0 {
-		// Laravel Collection::slice counts a negative offset from the end.
-		// Clamp before subtracting to keep even the smallest integer safe.
-		if start < t.offset {
-			start = len(entries) - (t.offset - max(start, t.offset-len(entries)))
-		} else {
-			start = min(len(entries), start-t.offset)
-		}
-		entries = entries[start:][:min(len(entries)-start, length)]
-	}
+	start, end := t.window(len(entries), export)
+	entries = entries[start:end]
 	data := make([]Row, len(entries))
 	first := t.input.start() + 1
 	for i, e := range entries {
@@ -94,6 +89,33 @@ func (t *Table[T]) collect(export bool) ([]Row, error) {
 		data[i] = e.row
 	}
 	return data, nil
+}
+
+func (t *Table[T]) collectionCounts(size int) {
+	if t.filtered == nil {
+		if t.paginated {
+			t.SetFilteredRecords(*t.total)
+		} else {
+			t.SetFilteredRecords(size)
+		}
+	}
+	if t.skipTotal {
+		t.total = t.filtered
+	}
+}
+
+func (t *Table[T]) window(size int, export bool) (int, int) {
+	if start, length := t.input.bounds(t.config.MaxLength); !export && !t.skipPaging && length > 0 {
+		// Laravel Collection::slice counts a negative offset from the end.
+		// Clamp before subtracting to keep even the smallest integer safe.
+		if start < t.offset {
+			start = size - (t.offset - max(start, t.offset-size))
+		} else {
+			start = min(size, start-t.offset)
+		}
+		return start, start + min(size-start, length)
+	}
+	return 0, size
 }
 
 func (t *Table[T]) matcher(fields []field) (func(Row) bool, error) {
@@ -129,6 +151,9 @@ func (t *Table[T]) matcher(fields []field) (func(Row) bool, error) {
 			term = normalize(term)
 			tests = append(tests, func(row Row) bool { return strings.Contains(normalize(textValue(get(row, f.data))), term) })
 		}
+	}
+	if len(terms) == 0 && len(tests) == 0 && t.filter == nil {
+		return nil, nil
 	}
 	return func(row Row) bool {
 		for _, term := range terms {
@@ -179,18 +204,25 @@ func natural(a, b string, fold bool) int {
 	if a == b {
 		return 0
 	}
-	if x, err := strconv.ParseInt(a, 10, 64); err == nil {
-		if y, err := strconv.ParseInt(b, 10, 64); err == nil {
-			return cmp.Compare(x, y)
+	// A failed numeric parse allocates a copy of the string in NumError.
+	// Ordinary names should never take that path on every comparison.
+	if numericPrefix(a) && numericPrefix(b) {
+		if digit(a[0]) && digit(b[0]) {
+			if x, err := strconv.ParseUint(a, 10, 64); err == nil {
+				if y, err := strconv.ParseUint(b, 10, 64); err == nil {
+					return cmp.Compare(x, y)
+				}
+			}
+		} else if x, err := strconv.ParseInt(a, 10, 64); err == nil {
+			if y, err := strconv.ParseInt(b, 10, 64); err == nil {
+				return cmp.Compare(x, y)
+			}
 		}
-	}
-	if x, err := strconv.ParseFloat(a, 64); err == nil {
-		if y, err := strconv.ParseFloat(b, 64); err == nil {
-			return cmp.Compare(x, y)
+		if x, err := strconv.ParseFloat(a, 64); err == nil {
+			if y, err := strconv.ParseFloat(b, 64); err == nil {
+				return cmp.Compare(x, y)
+			}
 		}
-	}
-	if fold {
-		a, b = strings.ToLower(a), strings.ToLower(b)
 	}
 	for len(a) > 0 && len(b) > 0 {
 		if digit(a[0]) && digit(b[0]) {
@@ -209,13 +241,24 @@ func natural(a, b string, fold bool) int {
 			}
 			a, b = a[i:], b[j:]
 		} else {
-			if a[0] != b[0] {
-				return cmp.Compare(a[0], b[0])
+			// Fold only the portion we visit, avoiding a lowercased copy of
+			// both full names for every comparison in the sort.
+			x, nx := utf8.DecodeRuneInString(a)
+			y, ny := utf8.DecodeRuneInString(b)
+			if x != y && fold {
+				x, y = unicode.ToLower(x), unicode.ToLower(y)
 			}
-			a, b = a[1:], b[1:]
+			if x != y {
+				return cmp.Compare(x, y)
+			}
+			a, b = a[nx:], b[ny:]
 		}
 	}
 	return cmp.Compare(len(a), len(b))
+}
+
+func numericPrefix(s string) bool {
+	return len(s) > 0 && (digit(s[0]) || s[0] == '-' || s[0] == '+' || s[0] == '.')
 }
 
 func digit(b byte) bool { return '0' <= b && b <= '9' }

@@ -213,6 +213,8 @@ actionlint .github/workflows/*.yml
 
 The request and response fixtures in `testdata/draws.json` were captured from `yajra/laravel-datatables-oracle` at `3ee68a8` using Laravel 13, SQLite, `addIndexColumn()` and debug mode off. The additional query and model cases in `testdata/sql_filters.json` record row IDs from PHP for SearchPanes and ColumnControl.
 
+Run `go test -run '^$' -bench BenchmarkCollection -benchmem .` to measure paging, sorting and filtering 100,000 loaded rows. Plain paging converts just the requested slice. Sorting and filtering process the collection in memory. Use a model or query builder to keep that work in SQL for large datasets.
+
 The database tests use in-memory SQLite by default. Set `DATATABLES_TEST_DATABASE_URL` to a dedicated PostgreSQL, MariaDB or MySQL test database to exercise that driver with session-local temporary tables.
 
 ## Publishing
