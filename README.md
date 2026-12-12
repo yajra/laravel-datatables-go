@@ -133,6 +133,42 @@ The example leaves values raw for the client's text renderer. Use one layer of e
 
 A standalone table's `Respond()` also handles CSV when you pass explicit server columns. Export uses the active search and order across all pages, skips SQL counts, and includes only visible, exportable columns. Values come from serialized rows by data path, including array indexes and escaped dots. CSV is buffered in memory and protects formula-like text cells. Use `ToJSON()` to keep an endpoint JSON-only.
 
+## Editor
+
+The `editor` subpackage handles DataTables Editor submissions. Your application supplies a Laravel model, an explicit set of writable fields and authorization. Install the handler on a protected web route.
+
+```go
+import (
+    "github.com/yajra/laravel-datatables-go/editor"
+    "go.laravel.com/validation"
+    "go.laravel.com/validation/rule"
+)
+
+func memberRules(m *Member) validation.Rules {
+    return validation.For(m,
+        rule.Field(&m.Name, rule.Required, rule.Max(100)),
+        rule.Field(&m.Team, rule.Required, rule.Max(100)),
+    )
+}
+
+// In the application's route registration function
+members := editor.Editor[Member]{
+    Fields:      []string{"name", "team"},
+    Authorize:   authorizeMembers,
+    CreateRules: memberRules,
+    EditRules:   memberRules,
+    DeletedAt:   "deleted_at",
+}
+router.Post("/members/editor", members.Process)
+```
+
+- Use a model with an `ID` field and matching `json` tags. Declare writable fields by JSON name. The server rejects unknown keys, the primary key and the deletion marker. `EditRules` validates the merged model, so partial changes retain existing values. Return `editor.Field` or `editor.Message` from a hook to report a business error.
+- `Scope` limits the model query. Set `Connection` for a named database. Use `Before` to assign server-owned values on creation. Each create, edit or remove batch runs in one transaction, including validation and the `Before` and `After` hooks. Use the hook's context for more database calls. An error rolls back the batch, including inside a caller's transaction.
+- Set `DeletedAt` to a nullable timestamp column for soft deletion, restore and permanent deletion. Leave it empty for ordinary delete. `ActiveQuery()` and the `read` action exclude deleted rows. `read` accepts an `ids` array. The editor accepts up to 100 rows and a 64 KiB form or JSON body.
+- `Actions` maps custom names to Laravel handlers. Authorization runs first and the handler owns any transaction it needs.
+- For multipart uploads, register `UploadRules` per field. Editor stores files on the `public` disk under `editor/` by default. Override `UploadDisk` and `UploadDirectory` for a different public location. The upload response contains `upload.id` and `files.files[id]`. Saving an attachment ID is a separate edit. Validate that the reference belongs to an allowed upload.
+- The browser's Duplicate button submits a fresh create. Pass the licensed Editor instance to `mountDataTable(element, options, { editor })`. Supply `selectedRows` when using checkboxes instead of DataTables Select. Keep editable values raw and render them as text in the browser.
+
 ## Checks
 
 ```sh
