@@ -192,10 +192,22 @@ go test -race ./...
 node --check public/datatables.js
 node --check examples/sqlite/public/demo.js
 sh -n demo
+python3 -B -m unittest discover -s .github/scripts
+actionlint .github/workflows/*.yml
 ```
 
 The request and response fixtures in `testdata/draws.json` were captured from `yajra/laravel-datatables-oracle` at `3ee68a8` using Laravel 13, SQLite, `addIndexColumn()` and debug mode off.
 
 The database tests use in-memory SQLite by default. Set `DATATABLES_TEST_DATABASE_URL` to a dedicated PostgreSQL, MariaDB or MySQL test database to exercise that driver with session-local temporary tables.
+
+## Publishing
+
+CI checks pull requests, manual CI runs and the exact commit selected for publication. It runs both Go modules on SQLite, checks the browser scripts, and exercises the library against PostgreSQL, MariaDB and MySQL.
+
+Only a maintainer should run **Actions → Publish Go module → Run workflow** on `main`. Confirm the intended commit and version first. A pushed version tag makes the root Go module available to consumers. The example app is a separate development module.
+
+- Enter an explicit first tag such as `v0.1.0`. Later, choose a newer stable version or leave the field blank to infer it from Conventional Commits. On v0 a feature or breaking change increments the minor version. Fixes, performance changes and reverts increment the patch version. Documentation or CI changes alone do not generate a tag.
+- The workflow verifies that `main` still points to the tested commit, creates a new tag and publishes release notes. It leaves `go.mod` unchanged.
+- If the tag exists and the GitHub Release is missing, verify the tag and commit, supply that exact tag and enable `sync_only`. This recovers the release without moving the tag or creating a second one.
 
 [MIT license](LICENSE.md)

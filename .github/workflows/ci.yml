@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        description: Full release commit to test
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  GOWORK: 'off'
+
+jobs:
+  check:
+    name: Module checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: datatables
+          POSTGRES_USER: dt
+          POSTGRES_PASSWORD: test
+        ports: ['15432:5432']
+        options: >-
+          --health-cmd="pg_isready -U dt -d datatables"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_DATABASE: datatables
+          MARIADB_USER: dt
+          MARIADB_PASSWORD: test
+          MARIADB_RANDOM_ROOT_PASSWORD: 'yes'
+        ports: ['13307:3306']
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: datatables
+          MYSQL_USER: dt
+          MYSQL_PASSWORD: test
+          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+        ports: ['13306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            examples/sqlite/go.sum
+      - name: Check formatting
+        shell: bash
+        run: |
+          files=$(git ls-files -z -- '*.go' ':!vendor/**' | xargs -0 -r gofmt -l)
+          if [[ -n "$files" ]]; then
+            printf 'Run gofmt on these files\n%s\n' "$files"
+            exit 1
+          fi
+      - name: Check demo and browser scripts
+        run: |
+          sh -n demo
+          node --input-type=module --check < public/datatables.js
+          node --input-type=module --check < examples/sqlite/public/demo.js
+      - name: Test release helpers
+        run: python3 -B -m unittest discover -s .github/scripts
+      - name: Check library and standalone SQLite application
+        shell: bash
+        run: |
+          for module in . examples/sqlite; do
+            echo "::group::$module"
+            (
+              cd "$module"
+              go mod tidy -diff
+              go vet ./...
+              go test ./...
+              go test -race ./...
+            )
+            echo "::endgroup::"
+          done
+      - name: Test PostgreSQL
+        env:
+          DATATABLES_TEST_DATABASE_URL: postgres://dt:test@127.0.0.1:15432/datatables?sslmode=disable
+        run: go test -count=1 ./...
+      - name: Test MariaDB
+        env:
+          DATATABLES_TEST_DATABASE_URL: mariadb://dt:test@127.0.0.1:13307/datatables
+        run: go test -count=1 ./...
+      - name: Test MySQL
+        env:
+          DATATABLES_TEST_DATABASE_URL: mysql://dt:test@127.0.0.1:13306/datatables
+        run: go test -count=1 ./...
