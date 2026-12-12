@@ -29,7 +29,7 @@ func (user) TableName() string { return "users" }
 
 type fixture struct {
 	Rows  []user
-	Cases map[string]struct{ Input, Want dt.Row }
+	Cases map[string]struct{ Input, Want, SQL dt.Row }
 }
 
 // Captured from the PHP core at 3ee68a8 with debugging disabled. Each

@@ -62,6 +62,9 @@ func TestSQLParity(t *testing.T) {
 					}
 					return dt.From(r).Model(model.Query[user]().WhereLe("id", 6).OrderByDesc("id")).AddIndexColumn().ToJSON()
 				})
+				if tc.SQL != nil {
+					tc.Want = tc.SQL
+				}
 				tc.Want["disableOrdering"] = false
 				client.PostJSON("/api/users", tc.Input).AssertOK().AssertExactJSON(tc.Want)
 				if name == "global" {

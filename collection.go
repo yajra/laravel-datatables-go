@@ -78,12 +78,19 @@ func (t *Table[T]) collect(export bool) ([]Row, error) {
 		})
 	}
 	if start, length := t.input.bounds(t.config.MaxLength); !export && !t.skipPaging && length > 0 {
-		start = min(len(entries), max(0, start-t.offset))
+		// Laravel Collection::slice counts a negative offset from the end.
+		// Clamp before subtracting to keep even the smallest integer safe.
+		if start < t.offset {
+			start = len(entries) - (t.offset - max(start, t.offset-len(entries)))
+		} else {
+			start = min(len(entries), start-t.offset)
+		}
 		entries = entries[start:][:min(len(entries)-start, length)]
 	}
 	data := make([]Row, len(entries))
+	first := t.input.start() + 1
 	for i, e := range entries {
-		t.numberRow(e.row, t.input.start()+i+1, e.item, export)
+		t.numberRow(e.row, first+i, e.item, export)
 		data[i] = e.row
 	}
 	return data, nil

@@ -191,7 +191,7 @@ func (s *SQLTable[T, Q]) execute(export bool) ([]T, error) {
 	q = s.applyOrdering(q, fields)
 	if !export {
 		if start, length := s.input.bounds(s.config.MaxLength); !s.skipPaging && length > 0 {
-			q = q.Offset(start).Limit(length)
+			q = q.Offset(max(0, start)).Limit(length)
 		}
 		for key, fn := range s.withQuery {
 			value, err := fn(s.ctx, q)

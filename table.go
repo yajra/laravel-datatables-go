@@ -65,7 +65,7 @@ func (t *Table[T]) SetFilteredRecords(n int) *Table[T]      { t.filtered = &n; r
 func (t *Table[T]) SkipTotalRecords() *Table[T]             { t.skipTotal = true; return t }
 func (t *Table[T]) SkipPaging() *Table[T]                   { t.skipPaging = true; return t }
 func (t *Table[T]) SkipAutoFilter() *Table[T]               { t.skipFilter = true; return t }
-func (t *Table[T]) SetOffset(offset int) *Table[T]          { t.offset = offset; return t }
+func (t *Table[T]) SetOffset(offset int) *Table[T]          { t.offset = max(0, offset); return t }
 func (t *Table[T]) MinSearchLength(n int) *Table[T]         { t.minimum = n; return t }
 func (t *Table[T]) IgnoreMaxLength() *Table[T]              { t.config.MaxLength = 0; return t }
 func (t *Table[T]) Smart(enabled bool) *Table[T]            { t.config.Smart = enabled; return t }
@@ -125,12 +125,16 @@ func (t *Table[T]) run(export bool) ([]Row, error) {
 		return nil, err
 	}
 	out := make([]Row, 0, len(rows))
+	first := t.input.start() + 1
 	for i, item := range rows {
+		if err := t.ctx.Err(); err != nil {
+			return nil, err
+		}
 		row, err := t.format(item, export)
 		if err != nil {
 			return nil, err
 		}
-		t.numberRow(row, t.input.start()+i+1, item, export)
+		t.numberRow(row, first+i, item, export)
 		out = append(out, row)
 	}
 	return out, nil

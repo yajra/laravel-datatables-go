@@ -70,7 +70,7 @@ func (s Search) term() string {
 	}
 }
 
-func (in Input) start() int { return max(0, number(in.Start, 0)) }
+func (in Input) start() int { return number(in.Start, 0) }
 
 func (in Input) bounds(limit int) (int, int) {
 	length := number(in.Length, 10)
