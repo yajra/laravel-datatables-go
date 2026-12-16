@@ -3,8 +3,8 @@ module example.com/datatables-demo
 go 1.27
 
 require (
-	github.com/yajra/laravel-datatables-go v0.0.0
 	go.laravel.com v0.3.0
+	go.yajrabox.com/datatables v0.0.0
 )
 
 require (
@@ -48,4 +48,4 @@ require (
 	modernc.org/sqlite v1.62.0 // indirect
 )
 
-replace github.com/yajra/laravel-datatables-go => ../..
+replace go.yajrabox.com/datatables => ../..

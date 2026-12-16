@@ -6,13 +6,13 @@ import (
 	"regexp"
 	"time"
 
-	dt "github.com/yajra/laravel-datatables-go"
-	"github.com/yajra/laravel-datatables-go/editor"
 	"go.laravel.com/config"
 	"go.laravel.com/storage"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
+	dt "go.yajrabox.com/datatables"
+	"go.yajrabox.com/datatables/editor"
 )
 
 type EditorUser struct {

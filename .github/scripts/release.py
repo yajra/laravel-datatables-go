@@ -35,13 +35,15 @@ def next_version(base, messages):
 
 
 def module_at(commit, repo):
+    if repo != "yajra/laravel-datatables-go":
+        raise SystemExit("Expected the yajra/laravel-datatables-go repository.")
     # Read historical go.mod without checking out or executing historical code.
     with TemporaryDirectory() as directory:
         manifest = Path(directory) / "go.mod"
         manifest.write_text(output("git", "show", f"{commit}:go.mod") + "\n")
         data = json.loads(output("go", "mod", "edit", "-json", str(manifest)))
     module = data["Module"]["Path"]
-    root = f"github.com/{repo}"
+    root = "go.yajrabox.com/datatables"
     match = re.fullmatch(re.escape(root) + r"(?:/v([2-9]|[1-9][0-9]+))?", module)
     if not match:
         raise SystemExit(f"Expected a root module at {root} or {root}/vN (N >= 2).")

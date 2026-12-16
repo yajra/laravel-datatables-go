@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	dt "github.com/yajra/laravel-datatables-go"
-	"github.com/yajra/laravel-datatables-go/editor"
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
@@ -26,6 +24,8 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
+	dt "go.yajrabox.com/datatables"
+	"go.yajrabox.com/datatables/editor"
 )
 
 type member struct {

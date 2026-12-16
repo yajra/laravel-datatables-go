@@ -6,13 +6,13 @@ import (
 
 	"example.com/datatables-demo/database"
 	"example.com/datatables-demo/handlers"
-	"github.com/yajra/laravel-datatables-go"
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/routing"
+	"go.yajrabox.com/datatables"
 )
 
 func Options(url, databaseURL string) laravel.Options {

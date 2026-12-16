@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	dt "github.com/yajra/laravel-datatables-go"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
+	dt "go.yajrabox.com/datatables"
 )
 
 type datedUser struct {

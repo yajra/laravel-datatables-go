@@ -5,7 +5,7 @@ Serve [DataTables server-side draws](https://datatables.net/manual/server-side) 
 ## Install
 
 ```sh
-go get github.com/yajra/laravel-datatables-go@main
+go get go.yajrabox.com/datatables@latest
 ```
 
 In `bootstrap/app.go`, add `datatables.New()` to your existing `Packages` slice. Here is a complete example with an API route.
@@ -14,11 +14,11 @@ In `bootstrap/app.go`, add `datatables.New()` to your existing `Packages` slice.
 package bootstrap
 
 import (
-    "github.com/yajra/laravel-datatables-go"
     laravel "go.laravel.com"
     "go.laravel.com/config"
     "go.laravel.com/routing"
     "go.laravel.com/web"
+    "go.yajrabox.com/datatables"
 )
 
 func Options() laravel.Options {
@@ -164,9 +164,9 @@ The `editor` subpackage handles DataTables Editor submissions. Your application 
 
 ```go
 import (
-    "github.com/yajra/laravel-datatables-go/editor"
     "go.laravel.com/validation"
     "go.laravel.com/validation/rule"
+    "go.yajrabox.com/datatables/editor"
 )
 
 func memberRules(m *Member) validation.Rules {

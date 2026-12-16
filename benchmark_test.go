@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"testing"
 
-	dt "github.com/yajra/laravel-datatables-go"
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	dt "go.yajrabox.com/datatables"
 )
 
 type benchmarkUser struct {

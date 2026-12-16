@@ -10,13 +10,13 @@ import (
 	"strings"
 	"testing"
 
-	dt "github.com/yajra/laravel-datatables-go"
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/pagination"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
+	dt "go.yajrabox.com/datatables"
 )
 
 type user struct {

@@ -1,4 +1,4 @@
-module github.com/yajra/laravel-datatables-go
+module go.yajrabox.com/datatables
 
 go 1.27
 

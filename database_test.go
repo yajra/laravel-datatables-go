@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	dt "github.com/yajra/laravel-datatables-go"
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
@@ -18,6 +17,7 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
+	dt "go.yajrabox.com/datatables"
 )
 
 func databaseClient(t *testing.T, handler web.Handler) (*laraveltest.Client, *[]string) {

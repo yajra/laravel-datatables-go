@@ -11,8 +11,8 @@ from unittest.mock import patch
 import release
 
 
-REPO = "example/rowindex"
-MODULE = f"github.com/{REPO}"
+REPO = "yajra/laravel-datatables-go"
+MODULE = "go.yajrabox.com/datatables"
 SHA = "a" * 40
 
 
@@ -86,6 +86,12 @@ class PlanTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             release.plan(REPO, "v0.5.0", True)
 
+    def test_rejects_old_or_unrelated_module_paths(self):
+        for path in (f"github.com/{REPO}", "go.yajrabox.com/other", MODULE + "/extra"):
+            with self.subTest(path=path), self.assertRaisesRegex(SystemExit, "Expected a root module"):
+                self.write_module(path)
+                release.plan(REPO, "v0.1.0")
+
     def test_rejects_wrong_destination_and_local_replacements(self):
         with self.assertRaises(SystemExit):
             release.plan("example/other", "v0.1.0")
@@ -113,6 +119,7 @@ class PublishTests(unittest.TestCase):
             "gh", "api", f"repos/{REPO}/git/refs", "-f", "ref=refs/tags/v0.1.0", "-f", f"sha={SHA}",
         )
         self.assertIn("--verify-tag", self.run.call_args.args[0])
+        self.assertIn(f"Install with `go get {MODULE}@v0.1.0`.", self.run.call_args.args[0])
         self.assertNotIn("--latest=false", self.run.call_args.args[0])
 
     def test_new_tag_requires_current_main_and_unused_tag(self):
@@ -133,6 +140,7 @@ class PublishTests(unittest.TestCase):
         self.api.assert_not_called()
         self.assertIn("--latest=false", self.run.call_args.args[0])
         self.assertIn("--verify-tag", self.run.call_args.args[0])
+        self.assertIn(f"Install with `go get {MODULE}@v0.1.0`.", self.run.call_args.args[0])
 
     def test_sync_requires_matching_remote_tag(self):
         with self.assertRaises(SystemExit):
