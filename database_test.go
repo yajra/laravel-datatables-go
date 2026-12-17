@@ -187,9 +187,7 @@ func TestEagerLoadedRelation(t *testing.T) {
 		query := model.Query[author]().WhereLe("id", 6).With("posts")
 		return dt.From(r).Model(query).
 			FilterColumn("posts.title", func(q *model.Builder[author], term string) *model.Builder[author] {
-				return q.WhereHas("posts", func(posts *model.Builder[post]) *model.Builder[post] {
-					return posts.WhereLike("title", "%"+term+"%", false)
-				})
+				return q.WhereRelation("posts", "title", "like", "%"+term+"%")
 			}).ToJSON()
 	})
 	ctx := client.Context()
