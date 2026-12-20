@@ -68,7 +68,7 @@ Query strings, URL-encoded forms and JSON bodies use the DataTables protocol. Bo
 
 - `Columns(datatables.Col("id"), datatables.Col("name"))` pins the field order. `Only("id", "name")` restricts the JSON fields.
 - `AddColumn`, `EditColumn` and row metadata callbacks receive the original, typed item. Strings are HTML-escaped by default except `action`. Use `RawColumns` only for trusted HTML.
-- `DATATABLES_MAX_LENGTH` limits a draw, including `length=-1` or omitted bounds. Zero means unlimited. `IgnoreMaxLength()` applies to one table. `DATATABLES_INDEX_COLUMN` defaults to `DT_RowIndex`.
+- `DATATABLES_MAX_LENGTH` defaults to 100. Omitted, nonpositive and oversized lengths use the cap, starting at the requested offset. Zero disables the cap. CSV exports include all filtered rows. `IgnoreMaxLength()` applies to one table. `DATATABLES_INDEX_COLUMN` defaults to `DT_RowIndex`.
 - `DATATABLES_ERROR` sets a friendly error message. An empty setting delegates errors to Laravel in production. Use `throw` to always delegate. Disable application debug mode in production.
 
 ## Models and SQL queries
@@ -211,7 +211,7 @@ python3 -B -m unittest discover -s .github/scripts
 actionlint .github/workflows/*.yml
 ```
 
-The request and response fixtures in `testdata/draws.json` were captured from `yajra/laravel-datatables-oracle` at `3ee68a8` using Laravel 13, SQLite, `addIndexColumn()` and debug mode off. The additional query and model cases in `testdata/sql_filters.json` record row IDs from PHP for SearchPanes and ColumnControl.
+The request and response fixtures in `testdata/draws.json` were captured from `yajra/laravel-datatables-oracle` at `3ee68a8` with the page limit disabled, using Laravel 13, SQLite, `addIndexColumn()` and debug mode off. The additional query and model cases in `testdata/sql_filters.json` record row IDs from PHP for SearchPanes and ColumnControl.
 
 Run `go test -run '^$' -bench BenchmarkCollection -benchmem .` to measure paging, sorting and filtering 100,000 loaded rows. Plain paging converts just the requested slice. Sorting and filtering process the collection in memory. Use a model or query builder to keep that work in SQL for large datasets.
 

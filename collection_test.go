@@ -63,7 +63,7 @@ func TestCollectionPHP(t *testing.T) {
 	for name, tc := range f.Cases {
 		t.Run(name, func(t *testing.T) {
 			client := testApp(t, func(r *web.Request) *web.Response {
-				return dt.From(r).Collection(f.Rows).AddIndexColumn().ToJSON()
+				return dt.From(r).Collection(f.Rows).IgnoreMaxLength().AddIndexColumn().ToJSON()
 			})
 			client.PostJSON("/api/users", tc.Input).AssertOK().AssertHeader("Content-Type", "application/json").AssertExactJSON(tc.Want)
 		})
@@ -310,4 +310,29 @@ func TestConfigUsesRegistrationSnapshot(t *testing.T) {
 	raw[0] = "name"
 	client.GetJSON("/api/users?columns[0][data]=name&search[value]=Ada").
 		AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.name", "&lt;Ada&gt;")
+}
+
+func TestDefaultPageLimit(t *testing.T) {
+	rows := make([]user, 102)
+	for i := range rows {
+		rows[i] = user{ID: i + 1, Name: "match"}
+	}
+	rows[101].Name = "other"
+	handler := func(r *web.Request) *web.Response {
+		return dt.From(r).Collection(rows).Columns(dt.Col("id"), dt.Col("name")).Respond()
+	}
+	client := testApp(t, handler)
+	for _, params := range []string{"", "length=-1", "start=0&length=0", "start=0&length=-2", "length=101"} {
+		client.GetJSON("/api/users?"+params).AssertOK().AssertJSONCount("data", 100).
+			AssertJSONPath("recordsTotal", 102).AssertJSONPath("recordsFiltered", 102)
+	}
+	client.GetJSON("/api/users?start=1").AssertJSONPath("data.0.id", 2).AssertJSONCount("data", 100)
+	client.GetJSON("/api/users?length=3").AssertJSONCount("data", 3)
+	client.GetJSON("/api/users?length=bad").AssertJSONCount("data", 10)
+	res := client.GetJSON("/api/users?action=csv&search[value]=match&start=5&length=-1").AssertOK()
+	if strings.Count(res.Body, "\r\n") != 102 || strings.Contains(res.Body, "other") {
+		t.Fatalf("expected header and all 101 matches, got %q", res.Body)
+	}
+	client.GetJSON("/api/users").AssertJSONCount("data", 100)
+	testApp(t, handler, func(c *dt.Config) { c.MaxLength = 0 }).GetJSON("/api/users").AssertJSONCount("data", 102)
 }

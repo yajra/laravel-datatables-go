@@ -6,10 +6,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/db"
 )
 
 // Input accepts DataTables' native JSON types and URL-encoded equivalents.
-// Missing start or length disables paging unless a maximum was configured.
+// Missing length uses the configured cap. Without a cap, both bounds are required.
 type Input struct {
 	Draw        any              `json:"draw,omitempty"`
 	Start       any              `json:"start,omitempty"`
@@ -75,7 +77,7 @@ func (in Input) start() int { return number(in.Start, 0) }
 func (in Input) bounds(limit int) (int, int) {
 	length := number(in.Length, 10)
 	if limit > 0 {
-		if length <= 0 || length > limit {
+		if in.Length == nil || length <= 0 || length > limit {
 			length = limit
 		}
 	} else if in.Start == nil || in.Length == nil || length == -1 {
@@ -127,7 +129,7 @@ func (c Config) allows(name, data string, serverDefined bool) bool {
 
 // Server definitions bind each client index to its source. The browser can
 // disable search and ordering but cannot re-enable them or remap a column.
-func (t *Table[T]) fields() []field {
+func (t *Table[T]) fields(modelTable string) []field {
 	in := t.input.Columns
 	n := len(in)
 	if len(t.columns) > 0 {
@@ -160,6 +162,13 @@ func (t *Table[T]) fields() []field {
 			if t.fetch == nil && client.Name != "" {
 				f.data = client.Name
 			}
+		}
+		// SQLite accepts mixed-case table qualifiers. Check the canonical
+		// model name against the configured column lists and callbacks.
+		if table, column, ok := strings.Cut(f.name, "."); ok && modelTable != "" &&
+			table != modelTable && strings.EqualFold(table, modelTable) && db.From(t.ctx).Dialect() == db.SQLite &&
+			!t.config.denied(f.name) {
+			f.name = modelTable + "." + column
 		}
 		if !t.config.allows(f.name, f.data, len(t.columns) > 0) {
 			f.searchable = false

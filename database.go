@@ -124,7 +124,7 @@ var identifier = regexp.MustCompile(`^[\p{L}_][\p{L}\p{N}_]*(\.[\p{L}_][\p{L}\p{
 // Laravel treats a misspelled model column as a programming error. Resolve
 // browser input against actual model fields before passing it to the builder.
 func (s *SQLTable[T, Q]) sqlFields() ([]field, error) {
-	fields := s.fields()
+	fields := s.fields(s.modelTable)
 	var known map[string]bool
 	if s.modelTable != "" {
 		known = make(map[string]bool)
