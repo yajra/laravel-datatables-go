@@ -83,12 +83,12 @@ func (s *SQLTable[T, Q]) Columns(columns ...Column) *SQLTable[T, Q] {
 // FilterColumn receives an unmodified term for both global and column search.
 // The returned conditions are grouped to keep ORs inside the caller's scope.
 func (s *SQLTable[T, Q]) FilterColumn(name string, fn func(Q, string) Q) *SQLTable[T, Q] {
-	s.filters[name] = fn
+	s.filters[s.columnName(name, s.modelTable)] = fn
 	return s
 }
 
 func (s *SQLTable[T, Q]) OrderColumn(name string, fn func(Q, db.Direction) Q) *SQLTable[T, Q] {
-	s.orders[name] = fn
+	s.orders[s.columnName(name, s.modelTable)] = fn
 	return s
 }
 

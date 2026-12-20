@@ -255,3 +255,25 @@ func TestSQLiteModelQualifier(t *testing.T) {
 	client.GetJSON(path).AssertOK().AssertJSONPath("recordsFiltered", 1)
 	client.GetJSON(path+"&restricted=1").AssertOK().AssertJSONPath("recordsFiltered", 6)
 }
+
+func TestSQLiteModelQualifierCallbacks(t *testing.T) {
+	const name = "UsErS.name"
+	client, _ := databaseClient(t, func(r *web.Request) *web.Response {
+		table := dt.From(r).Model(model.Query[user]().WhereLe("id", 6))
+		if r.URL.Query().Has("configured") {
+			table.Columns(dt.Col("name").Name(name))
+		}
+		return table.FilterColumn(name, func(q *model.Builder[user], term string) *model.Builder[user] {
+			return q.WhereEq("color", term)
+		}).OrderColumn(name, func(q *model.Builder[user], dir db.Direction) *model.Builder[user] {
+			return q.OrderByDirection("id", dir)
+		}).ToJSON()
+	})
+	if db.From(client.Context()).Dialect() != db.SQLite {
+		t.Skip("SQLite table qualifiers")
+	}
+	for _, url := range []string{"/api/users?configured=1", "/api/users"} {
+		input := dt.Row{"columns": []dt.Row{{"data": "name", "name": name, "search": dt.Row{"value": "Blue", "regex": true}}}, "order": []dt.Order{{Column: 0, Dir: "desc"}}}
+		client.PostJSON(url, input).AssertOK().AssertJSONPath("recordsFiltered", 3).AssertJSONPath("data.0.id", 4)
+	}
+}

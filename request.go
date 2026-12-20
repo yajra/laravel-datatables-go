@@ -127,6 +127,16 @@ func (c Config) allows(name, data string, serverDefined bool) bool {
 		(serverDefined && slices.Contains(c.Whitelist, data))
 }
 
+// SQLite accepts mixed-case table qualifiers. Use the same model spelling
+// for column permissions, SQL and callback registration.
+func (t *Table[T]) columnName(name, modelTable string) string {
+	if table, column, ok := strings.Cut(name, "."); ok && modelTable != "" &&
+		table != modelTable && strings.EqualFold(table, modelTable) && db.From(t.ctx).Dialect() == db.SQLite {
+		return modelTable + "." + column
+	}
+	return name
+}
+
 // Server definitions bind each client index to its source. The browser can
 // disable search and ordering but cannot re-enable them or remap a column.
 func (t *Table[T]) fields(modelTable string) []field {
@@ -163,13 +173,7 @@ func (t *Table[T]) fields(modelTable string) []field {
 				f.data = client.Name
 			}
 		}
-		// SQLite accepts mixed-case table qualifiers. Check the canonical
-		// model name against the configured column lists and callbacks.
-		if table, column, ok := strings.Cut(f.name, "."); ok && modelTable != "" &&
-			table != modelTable && strings.EqualFold(table, modelTable) && db.From(t.ctx).Dialect() == db.SQLite &&
-			!t.config.denied(f.name) {
-			f.name = modelTable + "." + column
-		}
+		f.name = t.columnName(f.name, modelTable)
 		if !t.config.allows(f.name, f.data, len(t.columns) > 0) {
 			f.searchable = false
 			f.orderable = false
