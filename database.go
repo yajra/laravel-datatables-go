@@ -83,12 +83,12 @@ func (s *SQLTable[T, Q]) Columns(columns ...Column) *SQLTable[T, Q] {
 // FilterColumn receives an unmodified term for both global and column search.
 // The returned conditions are grouped to keep ORs inside the caller's scope.
 func (s *SQLTable[T, Q]) FilterColumn(name string, fn func(Q, string) Q) *SQLTable[T, Q] {
-	s.filters[name] = fn
+	s.filters[s.columnName(name, s.modelTable)] = fn
 	return s
 }
 
 func (s *SQLTable[T, Q]) OrderColumn(name string, fn func(Q, db.Direction) Q) *SQLTable[T, Q] {
-	s.orders[name] = fn
+	s.orders[s.columnName(name, s.modelTable)] = fn
 	return s
 }
 
@@ -124,7 +124,7 @@ var identifier = regexp.MustCompile(`^[\p{L}_][\p{L}\p{N}_]*(\.[\p{L}_][\p{L}\p{
 // Laravel treats a misspelled model column as a programming error. Resolve
 // browser input against actual model fields before passing it to the builder.
 func (s *SQLTable[T, Q]) sqlFields() ([]field, error) {
-	fields := s.fields()
+	fields := s.fields(s.modelTable)
 	var known map[string]bool
 	if s.modelTable != "" {
 		known = make(map[string]bool)

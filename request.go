@@ -6,10 +6,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.laravel.com/db"
 )
 
 // Input accepts DataTables' native JSON types and URL-encoded equivalents.
-// Missing start or length disables paging unless a maximum was configured.
+// Missing length uses the configured cap. Without a cap, both bounds are required.
 type Input struct {
 	Draw        any              `json:"draw,omitempty"`
 	Start       any              `json:"start,omitempty"`
@@ -75,7 +77,7 @@ func (in Input) start() int { return number(in.Start, 0) }
 func (in Input) bounds(limit int) (int, int) {
 	length := number(in.Length, 10)
 	if limit > 0 {
-		if length <= 0 || length > limit {
+		if in.Length == nil || length <= 0 || length > limit {
 			length = limit
 		}
 	} else if in.Start == nil || in.Length == nil || length == -1 {
@@ -125,9 +127,19 @@ func (c Config) allows(name, data string, serverDefined bool) bool {
 		(serverDefined && slices.Contains(c.Whitelist, data))
 }
 
+// SQLite accepts mixed-case table qualifiers. Use the same model spelling
+// for column permissions, SQL and callback registration.
+func (t *Table[T]) columnName(name, modelTable string) string {
+	if table, column, ok := strings.Cut(name, "."); ok && modelTable != "" &&
+		table != modelTable && strings.EqualFold(table, modelTable) && db.From(t.ctx).Dialect() == db.SQLite {
+		return modelTable + "." + column
+	}
+	return name
+}
+
 // Server definitions bind each client index to its source. The browser can
 // disable search and ordering but cannot re-enable them or remap a column.
-func (t *Table[T]) fields() []field {
+func (t *Table[T]) fields(modelTable string) []field {
 	in := t.input.Columns
 	n := len(in)
 	if len(t.columns) > 0 {
@@ -161,6 +173,7 @@ func (t *Table[T]) fields() []field {
 				f.data = client.Name
 			}
 		}
+		f.name = t.columnName(f.name, modelTable)
 		if !t.config.allows(f.name, f.data, len(t.columns) > 0) {
 			f.searchable = false
 			f.orderable = false

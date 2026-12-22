@@ -41,7 +41,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 	env := app.Env()
 	cfg := Config{
 		IndexColumn: env.String("DATATABLES_INDEX_COLUMN", "DT_RowIndex"),
-		MaxLength:   env.Int("DATATABLES_MAX_LENGTH", 0),
+		MaxLength:   env.Int("DATATABLES_MAX_LENGTH", 100),
 		Error:       env.String("DATATABLES_ERROR", ""),
 		Debug:       app.Config().App.Debug,
 		Smart:       true, MultiTerm: true, CaseInsensitive: true,

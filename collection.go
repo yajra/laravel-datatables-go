@@ -29,7 +29,7 @@ func (t *Table[T]) collect(export bool) ([]Row, error) {
 	if t.total == nil {
 		t.SetTotalRecords(len(t.rows))
 	}
-	fields := t.fields()
+	fields := t.fields("")
 	match, err := t.matcher(fields)
 	if err != nil {
 		return nil, err
