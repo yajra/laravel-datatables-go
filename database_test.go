@@ -277,3 +277,101 @@ func TestSQLiteModelQualifierCallbacks(t *testing.T) {
 		client.PostJSON(url, input).AssertOK().AssertJSONPath("recordsFiltered", 3).AssertJSONPath("data.0.id", 4)
 	}
 }
+
+func TestQualifiedBlacklistAppliesToSearchControlsAndOrder(t *testing.T) {
+	client, queries := databaseClient(t, func(r *web.Request) *web.Response {
+		return dt.From(r).Query[user](db.Table("users").OrderBy("id")).Blacklist("UsErS.NaMe").ToJSON()
+	})
+	input := dt.Row{
+		"search": dt.Search{Value: "Ada"},
+		"columns": []dt.Row{{"data": "name", "search": dt.Search{Value: "Ada"},
+			"columnControl": dt.ColumnControl{Search: dt.ControlSearch{Value: "Ada"}}}},
+		"order": []dt.Order{{Column: 0, Dir: "desc"}},
+	}
+	client.PostJSON("/api/users", input).AssertOK().AssertJSONPath("recordsFiltered", 7).AssertJSONPath("data.0.id", 1)
+	if len(*queries) != 2 {
+		t.Fatalf("unexpected filtered count: %v", *queries)
+	}
+}
+
+func TestSelectedAliasFollowsItsSource(t *testing.T) {
+	type result struct {
+		ID    int    `json:"id"`
+		Label string `json:"label"`
+	}
+	client, _ := databaseClient(t, func(r *web.Request) *web.Response {
+		q := db.Table("users").Select("users.id", "users.name as label").OrderBy("users.id")
+		return dt.From(r).Query[result](q).Blacklist(r.URL.Query().Get("deny")).ToJSON()
+	})
+	input := dt.Row{
+		"columns": []dt.Row{{"data": "label", "search": dt.Search{Value: "Grace"},
+			"columnControl": dt.ColumnControl{Search: dt.ControlSearch{Value: "Grace"}}}},
+		"search": dt.Search{Value: "Grace"},
+		"order":  []dt.Order{{Column: 0, Dir: "desc"}},
+	}
+	for _, deny := range []string{"users.name", "Name", "LABEL"} {
+		client.PostJSON("/api/users?deny="+deny, input).AssertOK().AssertJSONPath("recordsFiltered", 7).AssertJSONPath("data.0.id", 1)
+	}
+	client.PostJSON("/api/users?deny=posts.name", input).AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.id", 2)
+}
+
+func TestLiteralSelectedAliasPrecedesArrayNotation(t *testing.T) {
+	client, _ := databaseClient(t, func(r *web.Request) *web.Response {
+		q := db.Table("users").Select("id", "name", "color as label", "users.name as label[0]")
+		return dt.From(r).Query[user](q).PushToBlacklist("color").ToJSON()
+	})
+	client.PostJSON("/api/users", dt.Row{
+		"columns": []dt.Row{{"data": "label[0]", "search": dt.Search{Value: "Grace"}}},
+		"order":   []dt.Order{{Column: 0, Dir: "desc"}},
+	}).AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.id", 2)
+}
+
+func TestBlockedAliasAllowsOnlyExplicitOrdering(t *testing.T) {
+	type result struct {
+		ID    int    `json:"id"`
+		Label string `json:"label"`
+	}
+	client, _ := databaseClient(t, func(r *web.Request) *web.Response {
+		q := db.Table("users").Select("users.id", "users.name as label")
+		return dt.From(r).Query[result](q).
+			OrderColumn("label", func(q *db.Query, direction db.Direction) *db.Query {
+				return q.OrderByDirection("users.id", direction)
+			}).PushToBlacklist("name").PushToBlacklist("label").ToJSON()
+	})
+	in := dt.Row{
+		"columns": []dt.Row{{"data": "label", "name": "users.name AS label", "search": dt.Search{Value: "Ada"}}, {"data": "password"}, {"data": "users.remember_token"}},
+		"order":   []dt.Order{{Column: 0, Dir: "desc"}},
+		"search":  dt.Search{Value: "Ada"},
+	}
+	client.PostJSON("/api/users", in).AssertOK().AssertJSONPath("recordsFiltered", 7).AssertJSONPath("data.0.id", 7)
+}
+
+func TestJoinedWildcardUsesRootForSharedColumns(t *testing.T) {
+	client, queries := databaseClient(t, func(r *web.Request) *web.Response {
+		q := db.Table("users as u").Join("posts", "u.id", "=", "posts.user_id")
+		if r.URL.Query().Has("both") {
+			q = q.Select("u.*", "posts.*")
+		}
+		return dt.From(r).Query[user](q).ToJSON()
+	})
+	ctx := client.Context()
+	if _, err := db.Exec(ctx, "create temporary table posts (id integer, user_id integer, title varchar(100))"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, "insert into posts values (9,2,'title'), (8,1,'other')"); err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{"/api/users", "/api/users?both=1"} {
+		client.PostJSON(url, dt.Row{
+			"columns": []dt.Row{{"data": "id", "search": dt.Search{Value: "2"}}, {"data": "title", "search": dt.Search{Value: "title"}}},
+			"order":   []dt.Order{{Column: 0, Dir: "asc"}},
+		}).AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.name", "Grace")
+	}
+	*queries = nil
+	client.PostJSON("/api/users", dt.Row{
+		"columns": []dt.Row{{"data": "u.id", "search": dt.Search{Value: "2"}}},
+	}).AssertOK().AssertJSONPath("recordsFiltered", 1)
+	if len(*queries) != 3 {
+		t.Fatalf("qualified names should need only two counts and a page: %v", *queries)
+	}
+}

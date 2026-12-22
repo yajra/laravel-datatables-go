@@ -14,6 +14,28 @@ import (
 	"go.laravel.com/web"
 )
 
+const (
+	regexPatternBytes = 256
+	regexSubjectBytes = 4096
+	regexMatchLimit   = 1000
+)
+
+// AllowRegex enables client regex searches on the named collection fields.
+// Other columns continue to use literal text, even when sent with regex=true.
+func (t *Table[T]) AllowRegex(columns ...string) *Table[T] {
+	if t.regexColumns == nil {
+		t.regexColumns = make(map[string]bool, len(columns))
+	}
+	for _, name := range columns {
+		if name == "" {
+			t.err = web.Errorf(400, "Regex columns must be non-empty strings.")
+			return t
+		}
+		t.regexColumns[name] = true
+	}
+	return t
+}
+
 // FilterRows adds an in-memory predicate on transformed rows.
 func (t *Table[T]) FilterRows(fn func(Row) bool) *Table[T] { t.filter = fn; return t }
 
@@ -53,8 +75,14 @@ func (t *Table[T]) collect(export bool) ([]Row, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !t.paginated && match != nil && !match(row) {
-			continue
+		if !t.paginated && match != nil {
+			ok, err := match(row)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
 		}
 		entries = append(entries, entry[T]{item, row})
 	}
@@ -120,7 +148,7 @@ func (t *Table[T]) window(size int, export bool) (int, int) {
 	return 0, size
 }
 
-func (t *Table[T]) matcher(fields []field) (func(Row) bool, error) {
+func (t *Table[T]) matcher(fields []field) (func(Row) (bool, error), error) {
 	normalize := func(s string) string {
 		if t.config.CaseInsensitive {
 			return strings.ToLower(s)
@@ -134,13 +162,21 @@ func (t *Table[T]) matcher(fields []field) (func(Row) bool, error) {
 			terms[i] = normalize(s)
 		}
 	}
-	var tests []func(Row) bool
+	type columnSearch struct {
+		path, term string
+		pattern    *regexp.Regexp
+	}
+	var tests []columnSearch
 	for _, f := range fields {
 		term := f.search.term()
 		if !f.searchable || term == "" {
 			continue
 		}
-		if f.search.Regex {
+		test := columnSearch{path: f.data}
+		if f.search.Regex && t.regexColumns[f.data] {
+			if len(term) > regexPatternBytes {
+				return nil, web.Errorf(400, "Regular expression exceeds the maximum pattern length.")
+			}
 			if t.config.CaseInsensitive {
 				term = "(?i)" + term
 			}
@@ -148,16 +184,18 @@ func (t *Table[T]) matcher(fields []field) (func(Row) bool, error) {
 			if err != nil {
 				return nil, web.Errorf(400, "Invalid regular expression for %s.", f.data)
 			}
-			tests = append(tests, func(row Row) bool { return pattern.MatchString(textValue(get(row, f.data))) })
+			test.pattern = pattern
 		} else {
-			term = normalize(term)
-			tests = append(tests, func(row Row) bool { return strings.Contains(normalize(textValue(get(row, f.data))), term) })
+			test.term = normalize(term)
 		}
+		tests = append(tests, test)
 	}
 	if len(terms) == 0 && len(tests) == 0 && t.filter == nil {
 		return nil, nil
 	}
-	return func(row Row) bool {
+	// All approved columns share one budget, including unsuccessful matches.
+	remaining := regexMatchLimit
+	return func(row Row) (bool, error) {
 		for _, term := range terms {
 			found := false
 			for _, f := range fields {
@@ -167,18 +205,41 @@ func (t *Table[T]) matcher(fields []field) (func(Row) bool, error) {
 				}
 			}
 			if !found {
-				return false
+				return false, nil
 			}
 		}
 		if t.filter != nil && !t.filter(row) {
-			return false
+			return false, nil
 		}
 		for _, test := range tests {
-			if !test(row) {
-				return false
+			v := get(row, test.path)
+			switch v.(type) {
+			case nil, Row, []any:
+				return false, nil
+			}
+			value := textValue(v)
+			// PHP casts false to "" for column searches. Global search uses "0".
+			if v == false {
+				value = ""
+			}
+			if test.pattern == nil {
+				if !strings.Contains(normalize(value), test.term) {
+					return false, nil
+				}
+				continue
+			}
+			if len(value) > regexSubjectBytes {
+				return false, web.Errorf(400, "Regular expression subject exceeds the maximum length.")
+			}
+			if remaining == 0 {
+				return false, web.Errorf(400, "Regular expression request match limit exceeded.")
+			}
+			remaining--
+			if !test.pattern.MatchString(value) {
+				return false, nil
 			}
 		}
-		return true
+		return true, nil
 	}, nil
 }
 

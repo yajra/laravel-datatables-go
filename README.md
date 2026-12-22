@@ -64,10 +64,12 @@ The example creates `examples/sqlite/database/users.sqlite` on first use. Edits 
 
 Use `Collection` for loaded slices of structs or maps. Structs follow their JSON field names. `Paginator` accepts a Laravel paginator and keeps its total without filtering or paging the slice a second time. `For(ctx, input)` accepts an explicit `datatables.Input` in a Laravel job or transaction.
 
-Query strings, URL-encoded forms and JSON bodies use the DataTables protocol. Body keys take precedence. Global search matches all space-separated terms across searchable columns. Per-column search accepts Go regular expressions. Ordering is stable, with natural comparison for names such as Item2 and Item10.
+Query strings, URL-encoded forms and JSON bodies use the DataTables protocol. Body keys take precedence. Global search matches all space-separated terms across searchable columns. Ordering is stable, with natural comparison for names such as Item2 and Item10.
+
+As in [PHP DataTables 13.3.3](https://github.com/yajra/laravel-datatables/releases/tag/v13.3.3), collection searches treat client patterns as literal text by default. To accept Go regular expressions on a field, use `datatables.From(r).Collection(rows).AllowRegex("name").ToJSON()`. The client must also send `regex=true` for that column. Patterns are limited to 256 bytes, each value to 4,096 bytes and all approved columns together to 1,000 match attempts per draw. Invalid patterns and exceeded limits return an error.
 
 - `Columns(datatables.Col("id"), datatables.Col("name"))` pins the field order. `Only("id", "name")` restricts the JSON fields.
-- `AddColumn`, `EditColumn` and row metadata callbacks receive the original, typed item. Strings are HTML-escaped by default except `action`. Use `RawColumns` only for trusted HTML.
+- `AddColumn`, `EditColumn` and row metadata callbacks receive the original, typed item. Strings are HTML-escaped by default except `action`. Use `RawColumns` only for trusted HTML. For nested values, specify the exact path, such as `posts.0.title`. Marking `posts` as raw leaves its children escaped.
 - `DATATABLES_MAX_LENGTH` defaults to 100. Omitted, nonpositive and oversized lengths use the cap, starting at the requested offset. Zero disables the cap. CSV exports include all filtered rows. `IgnoreMaxLength()` applies to one table. `DATATABLES_INDEX_COLUMN` defaults to `DT_RowIndex`.
 - `DATATABLES_ERROR` sets a friendly error message. An empty setting delegates errors to Laravel in production. Use `throw` to always delegate. Disable application debug mode in production.
 
@@ -93,6 +95,10 @@ return datatables.From(r).Query[Summary](db.Table("users").Select("id", "name"))
 The database handles search, multi-column ordering, limits and offsets. A requested order replaces the builder's existing order. Without an active sort the original order remains. Unfiltered draws reuse the total. `SetTotalRecords`, `SetFilteredRecords` and `SkipTotalRecords` avoid unnecessary counts. The SQL engines include the PHP response field `disableOrdering`.
 
 Use `Columns` on public endpoints to pin browser positions to known server fields. With no definitions, the model engine checks submitted names against model fields, and the query engine accepts qualified SQL identifiers. Use `Whitelist` to limit search and ordering to specific names. For a server column like `Col("name").Name("users.name")`, either name works. A browser alias cannot authorize a different SQL field. The default blacklist excludes `password` and `remember_token` from search and ordering. To limit response data, restrict the projection, use JSON tags or call `Only`.
+
+Use `PushToBlacklist("users.email")` to keep the defaults and add a restriction. Matching is case-insensitive. A bare `email` restriction applies to all tables, while `users.email` blocks the unqualified name and leaves `contacts.email` available. SQL searches and ordering check both the alias and its selected source column. Use explicit filters and ordering callbacks for computed SQL expressions.
+
+For joins that select `*` or several table wildcards, bare names can require one lookup of the root table on the request's database connection. Use qualified names such as `users.id` and `posts.title` to avoid that lookup, especially when the builder uses another connection.
 
 Configure SQL hooks before common formatting methods. For example, search a loaded relationship with a typed Laravel query.
 
@@ -121,7 +127,7 @@ return datatables.From(r).Model(model.Query[User]()).
     }).OrderByNullsLast().ToJSON()
 ```
 
-SQL draws also accept `columns[i][columnControl]` for searchable fields. Lists, text matches, numeric comparisons, null checks and date comparisons combine with the existing query and global search. Date controls support ISO dates and common numeric PHP masks such as `d/m/Y`. Invalid dates are ignored. A custom `FilterColumn` receives the prepared pattern or comma-separated list for ColumnControl. `OrderByNullsLast()` places nulls last for ordinary SQL sorting in either direction.
+SQL draws also accept `columns[i][columnControl]` for searchable fields. Lists, text matches, numeric comparisons, null checks and date comparisons combine with the existing query and global search. A `search.value` array becomes a space-separated keyword. A nonempty `list` takes precedence. Date controls support ISO dates and common numeric PHP masks such as `d/m/Y`. Invalid dates are ignored. A custom `FilterColumn` receives the prepared pattern or comma-separated list for ColumnControl. `OrderByNullsLast()` places nulls last for ordinary SQL sorting in either direction.
 
 ## HTML and Buttons
 

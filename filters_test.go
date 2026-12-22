@@ -109,3 +109,24 @@ func TestNullsLast(t *testing.T) {
 		client.GetJSON("/api/users?columns[0][data]=color&order[0][column]=0&order[0][dir]="+dir).AssertOK().AssertJSONPath("data.5.id", 2)
 	}
 }
+
+func TestColumnControlArrayKeyword(t *testing.T) {
+	var term string
+	client, _ := databaseClient(t, func(r *web.Request) *web.Response {
+		return dt.From(r).Query[user](db.Table("users")).FilterColumn("name", func(q *db.Query, value string) *db.Query {
+			term = value
+			return q.WhereLike("name", value, false)
+		}).ToJSON()
+	})
+	search := dt.ControlSearch{Logic: "starts", Value: []string{"Ada", "outside"}}
+	in := dt.Row{"columns": []dt.Row{{"data": "name", "columnControl": dt.ColumnControl{Search: search}}}}
+	client.PostJSON("/api/users", in).AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.id", 7)
+	if term != "Ada outside%" {
+		t.Fatalf("unexpected ColumnControl term %q", term)
+	}
+	params := url.Values{
+		"columns[0][data]": {"name"}, "columns[0][columnControl][search][logic]": {"starts"},
+		"columns[0][columnControl][search][value][0]": {"Ada"}, "columns[0][columnControl][search][value][1]": {"outside"},
+	}
+	client.Post("/api/users", params).AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.id", 7)
+}
