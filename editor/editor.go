@@ -126,9 +126,16 @@ func (e Editor[T]) Process(r *web.Request) *web.Response {
 	if custom && e.Actions[cmd.action] == nil {
 		return failure(Message("Unsupported Editor action"))
 	}
+	var ctx context.Context = r
+	if e.Connection != "" {
+		// Selecting a connection directly replaces a transaction carried by
+		// the caller. Within keeps it when it belongs to the same pool.
+		target := db.From(db.Connection(ctx, e.Connection))
+		ctx = target.Within(ctx).Context(ctx)
+	}
 	override, explicit := e.ActionPermissions[cmd.action]
 	if custom || cmd.action == "upload" || cmd.action == "create" || (explicit && override == Deny()) {
-		if err := e.check(r, cmd.action, nil); err != nil {
+		if err := e.check(ctx, cmd.action, nil); err != nil {
 			return failure(err)
 		}
 	}
@@ -144,13 +151,6 @@ func (e Editor[T]) Process(r *web.Request) *web.Response {
 	schema, err := e.schema()
 	if err != nil {
 		return web.Fail(err)
-	}
-	var ctx context.Context = r
-	if e.Connection != "" {
-		// Selecting a connection directly replaces a transaction carried by
-		// the caller. Within keeps it when it belongs to the same pool.
-		target := db.From(db.Connection(ctx, e.Connection))
-		ctx = target.Within(ctx).Context(ctx)
 	}
 	var result []row
 	if cmd.action == "read" {

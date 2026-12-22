@@ -252,6 +252,12 @@ type score struct {
 
 func TestNamedConnectionUsesCallerTransaction(t *testing.T) {
 	e := editor.Editor[score]{Fields: []string{"value", "verified", "note"}, Connection: "grading"}
+	e.ActionPermissions = map[string]editor.Permission{"create": editor.Ability("create")}
+	e.Gates = editor.Policy[score]{"create": func(ctx context.Context, _ *score) error {
+		// Only the configured grading connection has this table.
+		_, err := db.Table("scores").Count(ctx)
+		return err
+	}}
 	rollback := errors.New("rollback outer transaction")
 	client := laraveltest.New(t, laravel.Options{
 		Drivers: []db.Driver{sqlite.Driver},
@@ -282,6 +288,8 @@ func TestNamedConnectionUsesCallerTransaction(t *testing.T) {
 	}
 	client.PostJSON("/api/scores", row{"action": "create", "data": []row{{"value": 1.5, "verified": true, "note": "pending"}}}).
 		AssertOK().AssertJSONPath("data.0.value", 1.5).AssertJSONPath("data.0.verified", true)
+	client.PostJSON("/api/nested", row{"action": "create", "data": []row{{"value": 3.5}}}).
+		AssertOK().AssertJSONPath("data.0.value", 3.5)
 	client.Post("/api/nested", url.Values{"action": {"edit"}, "data[1][value]": {"2.75"}, "data[1][verified]": {"0"}, "data[1][note]": {""}}).
 		AssertOK().AssertJSONPath("data.0.value", 2.75).AssertJSONPath("data.0.verified", false).AssertJSONPath("data.0.note", nil)
 	client.PostJSON("/api/scores", row{"action": "read", "ids": []int{1}}).
