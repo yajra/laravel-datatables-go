@@ -284,7 +284,7 @@ func (t *Table[T]) format(codec rowCodec, item T, export bool) (Row, error) {
 		removePath(row, name)
 	}
 	if !export && (t.config.Escape == nil || len(t.config.Escape) > 0) {
-		t.config.escape(row, "")
+		t.config.escape(row, "", t.rawColumns)
 	}
 	return row, nil
 }
@@ -319,7 +319,7 @@ func (t *Table[T]) numberRow(codec rowCodec, row Row, n int, item T, export bool
 		return err
 	}
 	if !export {
-		v = t.config.escape(v, key)
+		v = t.config.escape(v, key, t.rawColumns)
 	}
 	row[key] = v
 	return nil
@@ -327,16 +327,14 @@ func (t *Table[T]) numberRow(codec rowCodec, row Row, n int, item T, export bool
 
 var entities = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&#039;")
 
-func (c Config) escape(v any, path string) any {
-	if slices.Contains(c.Raw, path) {
-		return v
-	}
+func (c Config) escape(v any, path string, raw map[string]bool) any {
 	if c.Escape != nil && (slices.Contains(c.Escape, path) || slices.Contains(c.Escape, "*")) {
 		c.Escape = nil
 	}
 	switch x := v.(type) {
 	case string:
-		if c.Escape == nil {
+		// A raw relation name never opts its nested strings out of escaping.
+		if c.Escape == nil && !raw[path] {
 			return entities.Replace(x)
 		}
 	case Row:
@@ -345,11 +343,11 @@ func (c Config) escape(v any, path string) any {
 			if path != "" {
 				name = path + "." + k
 			}
-			x[k] = c.escape(child, name)
+			x[k] = c.escape(child, name, raw)
 		}
 	case []any:
 		for i, child := range x {
-			x[i] = c.escape(child, path+"."+strconv.Itoa(i))
+			x[i] = c.escape(child, path+"."+strconv.Itoa(i), raw)
 		}
 	}
 	return v

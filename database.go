@@ -16,6 +16,7 @@ import (
 // through Get preserves scopes, selected connections and eager loading.
 type builder[Q any] interface {
 	Count(context.Context) (int, error)
+	ToSQL(context.Context) (string, []any, error)
 	Scope(func(Q) Q) Q
 	WhereGroup(func(Q) Q) Q
 	OrWhereGroup(func(Q) Q) Q
@@ -42,6 +43,7 @@ type SQLTable[T any, Q builder[Q]] struct {
 	base          Q
 	get           func(Q, context.Context) ([]T, error)
 	modelTable    string
+	selected      projection
 	nullsLast     bool
 	paneFilters   map[string]func(Q, []any) Q
 	filters       map[string]func(Q, string) Q
@@ -132,15 +134,32 @@ func (s *SQLTable[T, Q]) sqlFields() ([]field, error) {
 			known[f.Column] = true
 			known[s.modelTable+"."+f.Column] = true
 		}
+	} else if len(fields) > 0 || len(s.panes) > 0 {
+		sql, _, err := s.base.ToSQL(s.ctx)
+		if err != nil {
+			return nil, err
+		}
+		s.selected = parseProjection(sql, db.From(s.ctx).Dialect())
+		if s.selected.root != "" && (len(s.panes) > 0 || slices.ContainsFunc(fields, func(f field) bool {
+			return (f.searchable || f.orderable) && s.selected.needsQualifier(f.name)
+		})) {
+			if err := s.selected.qualifyRoot(s.ctx); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for i := range fields {
 		f := &fields[i]
 		if !f.searchable && !f.orderable {
 			continue
 		}
-		if !identifier.MatchString(f.name) {
-			return nil, web.Errorf(400, "Invalid column name: %s", f.name)
+		f.name = s.selected.key(f.name)
+		if !s.config.whitelisted(f.name, f.data, len(s.columns) > 0) {
+			f.searchable, f.orderable = false, false
+			continue
 		}
+		source, allowed := s.selected.resolve(f.name, s.config)
+		f.source = source
 		real := known == nil || known[f.name]
 		if len(s.columns) > 0 && strings.Contains(f.name, ".") && !strings.HasPrefix(f.name, s.modelTable+".") {
 			// A developer-defined column may name a table joined by the app.
@@ -149,8 +168,14 @@ func (s *SQLTable[T, Q]) sqlFields() ([]field, error) {
 		if slices.ContainsFunc(s.adds, func(c change[T]) bool { return c.key == f.name }) {
 			real = false
 		}
-		f.searchable = f.searchable && (real || s.filters[f.name] != nil)
-		f.orderable = f.orderable && (real || s.orders[f.name] != nil)
+		automatic := allowed && s.config.allows(f.name, f.data, len(s.columns) > 0)
+		// A literal selection alias can contain brackets. The resolved source
+		// is the identifier that the SQL builder will use.
+		if automatic && !identifier.MatchString(f.source) {
+			return nil, web.Errorf(400, "Invalid column name: %s", f.name)
+		}
+		f.searchable = f.searchable && (real && automatic || s.filters[f.name] != nil)
+		f.orderable = f.orderable && (real && automatic || s.orders[f.name] != nil)
 		if f.searchable && f.search.Regex && f.search.term() != "" && s.filters[f.name] == nil {
 			return nil, web.Errorf(400, "Regular expression search requires a collection or a custom SQL filter")
 		}
@@ -230,7 +255,7 @@ func (s *SQLTable[T, Q]) applyFilters(q Q, fields []field) (Q, bool) {
 					if fn := s.filters[f.name]; fn != nil {
 						group = group.OrWhereGroup(func(inner Q) Q { return fn(inner, term) })
 					} else {
-						group = group.OrWhereLike(f.name, pattern, !s.config.CaseInsensitive)
+						group = group.OrWhereLike(f.source, pattern, !s.config.CaseInsensitive)
 					}
 				}
 				return group
@@ -251,7 +276,7 @@ func (s *SQLTable[T, Q]) applyFilters(q Q, fields []field) (Q, bool) {
 			if fn := s.filters[f.name]; fn != nil {
 				return fn(group, term)
 			}
-			return group.WhereLike(f.name, s.config.pattern(term), !s.config.CaseInsensitive)
+			return group.WhereLike(f.source, s.config.pattern(term), !s.config.CaseInsensitive)
 		})
 		changed = true
 	}
@@ -280,6 +305,7 @@ func (s *SQLTable[T, Q]) applyOrdering(q Q, fields []field) Q {
 		if fn := s.orders[name]; fn != nil {
 			q = fn(q, direction)
 		} else {
+			name = fields[o.Column].source
 			if s.nullsLast {
 				// name has passed sqlFields. Quote each part for the active
 				// database, including qualified and reserved column names.

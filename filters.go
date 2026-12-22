@@ -63,11 +63,15 @@ func (s *SQLTable[T, Q]) applyControls(q Q, fields []field) (Q, bool) {
 		if !ok || !s.config.allows(name, name, true) {
 			continue
 		}
+		source, allowed := s.selected.resolve(name, s.config)
+		if !allowed && s.paneFilters[name] == nil {
+			continue
+		}
 		q = q.Scope(func(inner Q) Q {
 			if fn := s.paneFilters[name]; fn != nil {
 				return fn(inner, values)
 			}
-			return inner.WhereIn(name, values)
+			return inner.WhereIn(source, values)
 		})
 		changed = true
 	}
@@ -77,7 +81,7 @@ func (s *SQLTable[T, Q]) applyControls(q Q, fields []field) (Q, bool) {
 // Match the PHP query engine's list, null, date and text filter precedence.
 // Client logic names select fixed builder operations, never SQL fragments.
 func (s *SQLTable[T, Q]) columnFilter(f field) func(Q) Q {
-	name, search, list := f.name, f.control.Search, f.control.List
+	name, search, list := f.source, f.control.Search, f.control.List
 	logic := search.Logic
 	value := Search{Value: search.Value}.term()
 	if value == "" && len(list) == 0 && logic != "empty" && logic != "notEmpty" {
@@ -102,7 +106,7 @@ func (s *SQLTable[T, Q]) columnFilter(f field) func(Q) Q {
 	case "ends":
 		value = "%" + value
 	}
-	if fn := s.filters[name]; fn != nil {
+	if fn := s.filters[f.name]; fn != nil {
 		if len(list) > 0 {
 			values := make([]string, len(list))
 			for i, v := range list {

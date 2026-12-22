@@ -3,6 +3,7 @@ package datatables
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,16 +102,36 @@ func (in Input) terms(multi bool) []string {
 }
 
 type field struct {
-	data, name            string
+	data, name, source    string
 	search                Search
 	control               ColumnControl
 	searchable, orderable bool
 }
 
+var arrayNotation = regexp.MustCompile(`\[[^\]]*\]`)
+
+// Compare column paths without DataTables array notation, JSON members or
+// an SQL alias. A bare name matches any table, two qualified names stay distinct.
+func policyName(name string) string {
+	if strings.Contains(name, "[") {
+		name = arrayNotation.ReplaceAllString(name, "")
+	}
+	name, _, _ = strings.Cut(strings.ToLower(name), " as ")
+	name, _, _ = strings.Cut(name, "->")
+	return strings.TrimSpace(name)
+}
+
+func matchesColumn(a, b string) bool {
+	return a == b || strings.HasSuffix(a, "."+b) || strings.HasSuffix(b, "."+a)
+}
+
 func (c Config) denied(name string) bool {
-	key := name[strings.LastIndexByte(name, '.')+1:]
+	return c.deniedSource(policyName(name))
+}
+
+func (c Config) deniedSource(name string) bool {
 	for _, denied := range c.Blacklist {
-		if strings.EqualFold(denied, name) || strings.EqualFold(denied, key) {
+		if matchesColumn(name, strings.ToLower(denied)) || matchesColumn(name, policyName(denied)) {
 			return true
 		}
 	}
@@ -118,9 +139,13 @@ func (c Config) denied(name string) bool {
 }
 
 func (c Config) allows(name, data string, serverDefined bool) bool {
-	if name == "" || c.denied(name) || (data != name && c.denied(data)) {
+	if name == "" || c.denied(name) || (data != name && !strings.HasSuffix(name, "."+data) && c.denied(data)) {
 		return false
 	}
+	return c.whitelisted(name, data, serverDefined)
+}
+
+func (c Config) whitelisted(name, data string, serverDefined bool) bool {
 	// A configured alias is trusted. A browser-supplied alias cannot grant
 	// permission to search or order a different SQL column.
 	return c.Whitelist == nil || slices.Contains(c.Whitelist, "*") || slices.Contains(c.Whitelist, name) ||
@@ -174,7 +199,7 @@ func (t *Table[T]) fields(modelTable string) []field {
 			}
 		}
 		f.name = t.columnName(f.name, modelTable)
-		if !t.config.allows(f.name, f.data, len(t.columns) > 0) {
+		if t.fetch == nil && !t.config.allows(f.name, f.data, len(t.columns) > 0) {
 			f.searchable = false
 			f.orderable = false
 		}

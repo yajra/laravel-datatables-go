@@ -98,6 +98,7 @@ func TestCollectionFormattingAndNaturalOrder(t *testing.T) {
 	client := testApp(t, func(r *web.Request) *web.Response {
 		return dt.From(r).Collection(list).
 			Columns(dt.Col("name")).
+			AllowRegex("name").
 			EditColumn("name", func(i item) any { return i.Name + "<&" }).
 			AddColumn("action", func(i item) any { return "<i>" + i.Name + "</i>" }).
 			SetRowID("id").SetRowClass("item").AddRowData("old", func(i item) any { return i.Name }).
@@ -335,4 +336,82 @@ func TestDefaultPageLimit(t *testing.T) {
 	}
 	client.GetJSON("/api/users").AssertJSONCount("data", 100)
 	testApp(t, handler, func(c *dt.Config) { c.MaxLength = 0 }).GetJSON("/api/users").AssertJSONCount("data", 102)
+}
+
+func TestCollectionLiteralRegexAndNestedRawPaths(t *testing.T) {
+	rows := []dt.Row{
+		{"name": "Record-1"},
+		{"name": "Record-[12]", "posts": []dt.Row{
+			{"title": "<b>first</b>", "body": "<p>body</p>"},
+			{"title": "<b>second</b>"},
+		}},
+	}
+	client := testApp(t, func(r *web.Request) *web.Response {
+		return dt.From(r).Collection(rows).RawColumns("posts", "posts.0.title").ToJSON()
+	})
+	client.PostJSON("/api/users", dt.Row{"columns": []dt.Row{
+		{"data": "name", "search": dt.Search{Regex: true, Value: "Record-[12]"}},
+	}}).AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.name", "Record-[12]").
+		AssertJSONPath("data.0.posts.0.title", "<b>first</b>").
+		AssertJSONPath("data.0.posts.0.body", "&lt;p&gt;body&lt;/p&gt;").
+		AssertJSONPath("data.0.posts.1.title", "&lt;b&gt;second&lt;/b&gt;")
+	client.GetJSON("/api/users?columns[0][data]=name&columns[0][search][value]=%5B&columns[0][search][regex]=true").
+		AssertOK().AssertJSONPath("recordsFiltered", 1)
+}
+
+func TestBooleanColumnSearchUsesPHPScalarText(t *testing.T) {
+	client := testApp(t, func(r *web.Request) *web.Response {
+		return dt.From(r).Collection([]dt.Row{{"flag": false}, {"flag": true}, {"flag": nil}}).AllowRegex("flag").ToJSON()
+	})
+	for pattern, flag := range map[string]bool{"^$": false, "^1$": true} {
+		client.PostJSON("/api/users", dt.Row{"columns": []dt.Row{
+			{"data": "flag", "search": dt.Search{Regex: true, Value: pattern}},
+		}}).AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.flag", flag)
+	}
+	client.GetJSON("/api/users?columns[0][data]=flag&search[value]=0").
+		AssertOK().AssertJSONPath("recordsFiltered", 1).AssertJSONPath("data.0.flag", false)
+}
+
+func TestCollectionRegexApprovalAndLimits(t *testing.T) {
+	app := laraveltest.New(t, laravel.Options{Packages: []laravel.Package{dt.New()}})
+	search := func(name, term string) dt.InputColumn {
+		return dt.InputColumn{Data: name, Search: dt.Search{Value: term, Regex: true}}
+	}
+	draw := func(rows []dt.Row, columns ...dt.InputColumn) *dt.Table[dt.Row] {
+		return dt.For(app.Context(), dt.Input{Columns: columns}).Collection(rows).AllowRegex("name")
+	}
+	rows := []dt.Row{{"name": "Ada"}, {"name": ""}, {}, {"name": nil}, {"name": dt.Row{}}, {"name": []string{}}}
+	for _, insensitive := range []bool{true, false} {
+		out, err := draw(rows, search("name", "^Ada$|^$")).CaseInsensitive(insensitive).ToArray()
+		if err != nil || out["recordsFiltered"] != 2 {
+			t.Fatalf("expected only the two strings, got %v, %v", out, err)
+		}
+	}
+	out, err := draw([]dt.Row{{"other": "Ada"}, {"other": "^Ada$"}}, search("other", "^Ada$")).ToArray()
+	if err != nil || out["data"].([]dt.Row)[0]["other"] != "^Ada$" {
+		t.Fatalf("unexpected unapproved search: %v, %v", out, err)
+	}
+	long := strings.Repeat("é", 2048)
+	limit := make([]dt.Row, 501)
+	for i := range limit {
+		limit[i] = dt.Row{"name": long, "color": "Blue"}
+	}
+	columns := []dt.InputColumn{search("name", strings.Repeat("é", 128)), search("color", "blue")}
+	out, err = draw(limit[:500], columns...).AllowRegex("color").ToArray()
+	if err != nil || out["recordsFiltered"] != 500 {
+		t.Fatalf("expected the exact limits to pass, got %v", err)
+	}
+	for name, tc := range map[string]*dt.Table[dt.Row]{
+		"invalid":         draw(rows, search("name", "[")),
+		"empty approval":  draw(rows).AllowRegex(""),
+		"pattern bytes":   draw(rows, search("name", strings.Repeat("é", 128)+".")),
+		"subject bytes":   draw([]dt.Row{{"name": long + "!"}}, search("name", ".")),
+		"shared attempts": draw(limit, columns...).AllowRegex("color"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := tc.ToArray(); err == nil {
+				t.Fatal("expected a bounded regex error")
+			}
+		})
+	}
 }

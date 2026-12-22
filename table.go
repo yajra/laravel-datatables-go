@@ -37,6 +37,8 @@ type Table[T any] struct {
 	indexEdit                                    func(int, T) any
 	filter                                       func(Row) bool
 	compare                                      func(Row, Row) int
+	regexColumns                                 map[string]bool
+	rawColumns                                   map[string]bool
 }
 
 func newTable[T any](d *DataTables) *Table[T] {
@@ -84,6 +86,15 @@ func (t *Table[T]) Blacklist(keys ...string) *Table[T] {
 	t.config.Blacklist = slices.Clone(keys)
 	return t
 }
+
+// PushToBlacklist adds a restriction without replacing the configured defaults.
+func (t *Table[T]) PushToBlacklist(name string) *Table[T] {
+	if !slices.Contains(t.config.Blacklist, name) {
+		t.config.Blacklist = append(slices.Clone(t.config.Blacklist), name)
+	}
+	return t
+}
+
 func (t *Table[T]) With(key string, value any) *Table[T] { t.extras[key] = value; return t }
 
 // ToArray executes the draw, returning its response fields or the original error.
@@ -116,6 +127,12 @@ func (t *Table[T]) run(export bool) ([]Row, error) {
 	if term := t.input.Search.term(); term != "" && utf8.RuneCountInString(term) < t.minimum {
 		t.SetTotalRecords(0).SetFilteredRecords(0)
 		return nil, web.Errorf(400, "Please enter at least %d characters to search.", t.minimum)
+	}
+	if !export {
+		t.rawColumns = make(map[string]bool, len(t.config.Raw))
+		for _, path := range t.config.Raw {
+			t.rawColumns[path] = true
+		}
 	}
 	if t.fetch == nil {
 		return t.collect(export)
