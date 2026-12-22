@@ -20,11 +20,15 @@ import (
 // reads and writes. Use Connection to select a named Laravel connection for
 // the entire transaction. A scope should only add query constraints.
 type Editor[T any] struct {
-	Fields                              []string
-	Connection                          string
-	DeletedAt                           string
-	Scope                               func(*model.Builder[T]) *model.Builder[T]
-	Authorize                           func(*web.Request) error
+	Fields     []string
+	Connection string
+	DeletedAt  string
+	Scope      func(*model.Builder[T]) *model.Builder[T]
+	Authorize  func(*web.Request) error
+	// A non-nil Policy requires a matching ability for every enabled action.
+	// Only explicit Ability overrides may fall back to Gates.
+	Policy, Gates                       Policy[T]
+	ActionPermissions                   map[string]Permission
 	CreateRules, EditRules, RemoveRules func(*T) validation.Rules
 	// Hooks run inside the batch transaction. Before can set server-owned
 	// fields. An error from either hook rolls back every row in the batch.
@@ -56,6 +60,10 @@ func Message(text string) *Error     { return &Error{Message: text} }
 func Field(name, text string) *Error { return &Error{Fields: []FieldError{{name, text}}} }
 
 func failure(err error) *web.Response {
+	var denied *actionDenial
+	if errors.As(err, &denied) {
+		return denied.response()
+	}
 	var invalid *Error
 	if errors.As(err, &invalid) {
 		return web.JSON(invalid)
@@ -114,14 +122,24 @@ func (e Editor[T]) Process(r *web.Request) *web.Response {
 	if err != nil {
 		return failure(err)
 	}
+	custom := !cmd.mutates() && cmd.action != "read" && cmd.action != "upload"
+	if custom && e.Actions[cmd.action] == nil {
+		return failure(Message("Unsupported Editor action"))
+	}
+	override, explicit := e.ActionPermissions[cmd.action]
+	if custom || cmd.action == "upload" || cmd.action == "create" || (explicit && override == Deny()) {
+		if err := e.check(r, cmd.action, nil); err != nil {
+			return failure(err)
+		}
+	}
+	if custom {
+		return e.Actions[cmd.action](r)
+	}
 	if cmd.action == "upload" {
 		return e.upload(r)
 	}
-	if !cmd.mutates() && cmd.action != "read" {
-		if handler := e.Actions[cmd.action]; handler != nil {
-			return handler(r)
-		}
-		return failure(Message("Unsupported Editor action"))
+	if cmd.mutates() && len(cmd.rows) == 0 {
+		return failure(Message("No Editor rows were submitted"))
 	}
 	schema, err := e.schema()
 	if err != nil {
@@ -176,6 +194,9 @@ func (e Editor[T]) read(ctx context.Context, s schema, ids []string) ([]row, err
 		return nil, err
 	}
 	for _, item := range items {
+		if err := e.check(ctx, "read", &item); err != nil {
+			return nil, err
+		}
 		r, err := serialize(item)
 		if err != nil {
 			return nil, err
@@ -207,6 +228,9 @@ func (e Editor[T]) change(ctx context.Context, s schema, action, id string, fiel
 		item, err = q.LockForUpdate().Find(ctx, key)
 		if err != nil {
 			return nil, unavailable(err)
+		}
+		if err := e.check(ctx, action, &item); err != nil {
+			return nil, err
 		}
 	}
 	if action == "create" || action == "edit" {

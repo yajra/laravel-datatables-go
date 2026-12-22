@@ -52,7 +52,13 @@ func (s *SQLTable[T, Q]) applyControls(q Q, fields []field) (Q, bool) {
 		if !f.searchable {
 			continue
 		}
-		filter := s.columnFilter(f)
+		fn := s.filters[f.name]
+		var filter func(Q) Q
+		if rel := s.relation(f.name); rel != nil && fn == nil {
+			filter = s.relationControl(rel, f)
+		} else {
+			filter = columnFilter(f, fn, s.config.CaseInsensitive)
+		}
 		if filter != nil {
 			q = q.Scope(filter)
 			changed = true
@@ -63,13 +69,16 @@ func (s *SQLTable[T, Q]) applyControls(q Q, fields []field) (Q, bool) {
 		if !ok || !s.config.allows(name, name, true) {
 			continue
 		}
-		source, allowed := s.selected.resolve(name, s.config)
+		source, allowed := s.source(name)
 		if !allowed && s.paneFilters[name] == nil {
 			continue
 		}
 		q = q.Scope(func(inner Q) Q {
 			if fn := s.paneFilters[name]; fn != nil {
 				return fn(inner, values)
+			}
+			if rel := s.relation(name); rel != nil {
+				return inner.WhereExists(rel.rows.WhereIn(source, values))
 			}
 			return inner.WhereIn(source, values)
 		})
@@ -80,7 +89,7 @@ func (s *SQLTable[T, Q]) applyControls(q Q, fields []field) (Q, bool) {
 
 // Match the PHP query engine's list, null, date and text filter precedence.
 // Client logic names select fixed builder operations, never SQL fragments.
-func (s *SQLTable[T, Q]) columnFilter(f field) func(Q) Q {
+func columnFilter[Q builder[Q]](f field, fn func(Q, string) Q, insensitive bool) func(Q) Q {
 	name, search, list := f.source, f.control.Search, f.control.List
 	logic := search.Logic
 	value := Search{Value: search.Value}.term()
@@ -106,7 +115,7 @@ func (s *SQLTable[T, Q]) columnFilter(f field) func(Q) Q {
 	case "ends":
 		value = "%" + value
 	}
-	if fn := s.filters[f.name]; fn != nil {
+	if fn != nil {
 		if len(list) > 0 {
 			values := make([]string, len(list))
 			for i, v := range list {
@@ -146,9 +155,9 @@ func (s *SQLTable[T, Q]) columnFilter(f field) func(Q) Q {
 	return func(q Q) Q {
 		switch logic {
 		case "notContains":
-			return q.WhereNotLike(name, value, !s.config.CaseInsensitive)
+			return q.WhereNotLike(name, value, !insensitive)
 		case "contains", "starts", "ends":
-			return q.WhereLike(name, value, !s.config.CaseInsensitive)
+			return q.WhereLike(name, value, !insensitive)
 		default:
 			return q.Where(name, op, value)
 		}

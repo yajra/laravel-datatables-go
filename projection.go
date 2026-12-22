@@ -12,6 +12,7 @@ import (
 // before Count drops aliases.
 // Only validated identifiers can be passed back to the builder.
 type projection struct {
+	distinct        bool
 	sources         map[string][]columnSource
 	wildcards       map[string]bool
 	root, qualifier string
@@ -83,6 +84,9 @@ func parseProjection(sql string, dialect db.Dialect) projection {
 				continue
 			}
 			if len(item) == 0 && (strings.EqualFold(token, "select") || strings.EqualFold(token, "distinct") || strings.EqualFold(token, "all") || mysql && mysqlModifier(token)) {
+				if strings.EqualFold(token, "distinct") || strings.EqualFold(token, "distinctrow") {
+					p.distinct = true
+				}
 				continue
 			}
 		}
