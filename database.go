@@ -172,7 +172,8 @@ func (s *SQLTable[T, Q]) sqlFields() ([]field, error) {
 		}
 		if s.relation(f.name) != nil {
 			real = true
-		} else if slices.ContainsFunc(s.adds, func(c change[T]) bool { return c.key == f.name }) {
+		}
+		if slices.ContainsFunc(s.adds, func(c change[T]) bool { return c.key == f.name }) {
 			real = false
 		}
 		automatic := allowed && s.config.allows(f.name, f.data, len(s.columns) > 0)

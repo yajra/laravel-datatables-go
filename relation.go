@@ -154,8 +154,8 @@ func (s *SQLTable[T, Q]) distinctPage(filtered, ordered Q, sorting relationSort[
 		return q
 	}
 	if q, ok := any(ordered).(*db.Query); ok {
-		if s.selected.wildcards["*"] && len(s.selected.sources) == 0 {
-			q = q.Select("*")
+		if s.selected.wildcardOnly {
+			q = q.Reselect("*")
 		}
 		return any(addValues(q)).(Q), nil, nil
 	}

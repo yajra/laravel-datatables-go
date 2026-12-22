@@ -101,6 +101,52 @@ func TestRelationSearchAndOrder(t *testing.T) {
 	}
 }
 
+func TestComputedRelationColumnsRequireExplicitSQLCallbacks(t *testing.T) {
+	client, _ := databaseClient(t, func(r *web.Request) *web.Response {
+		q := db.Table("users").WhereLe("id", 5).OrderBy("id")
+		table := dt.From(r).Query[user](q).
+			Relation("posts", db.Table("posts"), "posts.user_id", "users.id", map[string]string{"title": "posts.title"})
+		if r.URL.Query().Has("custom") {
+			table.FilterColumn("posts.title", func(q *db.Query, term string) *db.Query {
+				return q.WhereLike("name", term+"%", false)
+			}).OrderColumn("posts.title", func(q *db.Query, dir db.Direction) *db.Query {
+				return q.OrderByDirection("id", dir)
+			})
+		}
+		return table.AddColumn("posts.title", func(u user) any { return u.Name }).ToJSON()
+	})
+	input := dt.Row{
+		"columns": []dt.Row{{"data": "posts.title", "search": dt.Search{Value: "Ad"}}},
+		"order":   []dt.Order{{Column: 0, Dir: "desc"}},
+	}
+	client.PostJSON("/api/users", input).AssertOK().AssertJSONPath("recordsFiltered", 5).AssertJSONPath("data.0.id", 1)
+	client.PostJSON("/api/users?custom", input).AssertOK().AssertJSONPath("recordsFiltered", 2).
+		AssertJSONPath("data.0.id", 5).AssertJSONPath("data.1.id", 1)
+}
+
+func TestDistinctJoinedWildcardKeepsParentColumnsWhenOrderingRelations(t *testing.T) {
+	client, _ := databaseClient(t, func(r *web.Request) *web.Response {
+		q := db.Table("users as u").Join("memberships", "u.id", "=", "memberships.user_id").Distinct()
+		return dt.From(r).Query[user](q).
+			Relation("posts", db.Table("posts"), "posts.user_id", "u.id", map[string]string{"title": "posts.title"}).ToJSON()
+	})
+	for _, statement := range []string{
+		"create temporary table memberships (user_id integer)",
+		"insert into memberships values (1),(2),(2)",
+		"create temporary table posts (user_id integer, title varchar(100))",
+		"insert into posts values (1,'Zulu'),(2,'Apple')",
+	} {
+		if _, err := db.Exec(client.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client.PostJSON("/api/users", dt.Row{
+		"columns": []dt.Row{{"data": "id"}, {"data": "posts.title"}},
+		"order":   []dt.Order{{Column: 1, Dir: "asc"}},
+	}).AssertOK().AssertJSONCount("data", 2).AssertJSONPath("data.0.id", 2).
+		AssertJSONPath("data.0.name", "Grace").AssertJSONPath("data.1.id", 1)
+}
+
 func TestDistinctRelationPages(t *testing.T) {
 	for _, source := range []string{"query", "model"} {
 		t.Run(source, func(t *testing.T) {
