@@ -100,17 +100,20 @@ Use `PushToBlacklist("users.email")` to keep the defaults and add a restriction.
 
 For joins that select `*` or several table wildcards, bare names can require one lookup of the root table on the request's database connection. Use qualified names such as `users.id` and `posts.title` to avoid that lookup, especially when the builder uses another connection.
 
-Configure SQL hooks before common formatting methods. For example, search a loaded relationship with a typed Laravel query.
+### To-many relations
+
+As in [PHP Core 13.3.4](https://github.com/yajra/laravel-datatables/releases/tag/v13.3.4), a search or sort on a to-many relation returns each parent once. Use `Relation` on a model or query before formatting. The arguments are the public path, related query, foreign key, unique parent key and allowed field mappings.
 
 ```go
 return datatables.From(r).Model(model.Query[User]().With("posts")).
-    Columns(datatables.Col("name"), datatables.Col("posts.title").Orderable(false)).
-    FilterColumn("posts.title", func(q *model.Builder[User], term string) *model.Builder[User] {
-        return q.WhereHas("posts", func(posts *model.Builder[Post]) *model.Builder[Post] {
-            return posts.WhereLike("title", "%"+term+"%", false)
-        })
-    }).ToJSON()
+    Relation("posts", db.Table("posts as p"), "p.user_id", "users.id",
+        map[string]string{"title": "p.title"}).
+    Columns(datatables.Col("name"), datatables.Col("posts.title")).ToJSON()
 ```
+
+The application supplies the related query because Laravel keeps eager-load constraints private. Use the same tenant, visibility and soft-delete conditions as the eager load. A nested path such as `teams.roles` can use a query joined through a pivot. Qualify both keys with their actual table names or aliases. For an existing join that intentionally returns one row per match, continue using ordinary qualified columns.
+
+A column search or ColumnControl filter also limits which related rows determine the order. Ascending order uses the lowest matching non-null value and descending order uses the highest. The parent key breaks ties after all requested columns. An `empty` filter includes parents with no related rows. On PostgreSQL, sorting a distinct model selection loads the ordered page's keys through the original model builder to retain eager loading.
 
 `FilterColumn` gets the original search term. Use it for database-specific regular expressions. `OrderColumn` receives a `db.Direction`. A custom `Filter` can keep or replace global search, and `Order` replaces all sorting. `WithQuery` computes metadata on the final page query.
 
@@ -200,6 +203,29 @@ router.Post("/members/editor", members.Process)
 - For multipart uploads, register `UploadRules` per field. Editor stores files on the `public` disk under `editor/` by default. Override `UploadDisk` and `UploadDirectory` for a different public location. The upload response contains `upload.id` and `files.files[id]`. Saving an attachment ID is a separate edit. Validate that the reference belongs to an allowed upload.
 - The browser's Duplicate button submits a fresh create. Pass the licensed Editor instance to `mountDataTable(element, options, { editor })`. Supply `selectedRows` when using checkboxes instead of DataTables Select. Keep editable values raw and render them as text in the browser.
 
+### Editor permissions
+
+[PHP Editor 13.1.0](https://github.com/yajra/laravel-datatables-editor/releases/tag/v13.1.0) adds per-editor policies and per-action overrides. These checks are opt-in. Keep authentication middleware and the existing request-wide `Authorize` hook. Configure permissions before registering `members.Process`.
+
+```go
+members.Policy = editor.Policy[Member]{
+    "update": func(ctx context.Context, record *Member) error {
+        return auth.Authorize(ctx, func(_ context.Context, actor *User) error {
+            return auth.Allow(actor.ID == record.ID)
+        })
+    },
+}
+members.ActionPermissions = map[string]editor.Permission{
+    "read":   editor.Allow(),
+    "remove": editor.Deny(),
+    "edit":   editor.Ability("update"),
+}
+```
+
+With a policy, `read`, `edit` and `remove` use `view`, `update` and `delete`. Other actions use their own names, including `restore`, `forceDelete`, `create`, `upload` and registered custom handlers. Missing abilities deny access. Only an explicit `editor.Ability` can fall back to a named check in `members.Gates` if the policy lacks that ability. With no policy, only mapped actions are checked.
+
+Create, upload and custom actions pass a nil record before validation, storage or dispatch. Custom handlers authorize any records they load. Row checks receive the original scoped record before changes. Return a Laravel `*auth.Denial` for a safe Editor error with an HTTP status, an escaped message and empty data. Denying any row rolls back the batch.
+
 ## Checks
 
 ```sh
@@ -221,7 +247,7 @@ The request and response fixtures in `testdata/draws.json` were captured from `y
 
 Run `go test -run '^$' -bench BenchmarkCollection -benchmem .` to measure paging, sorting and filtering 100,000 loaded rows. Plain paging converts just the requested slice. Sorting and filtering process the collection in memory. Use a model or query builder to keep that work in SQL for large datasets.
 
-The database tests use in-memory SQLite by default. Set `DATATABLES_TEST_DATABASE_URL` to a dedicated PostgreSQL, MariaDB or MySQL test database to exercise that driver with session-local temporary tables.
+The database tests use in-memory SQLite by default. Set `DATATABLES_TEST_DATABASE_URL` to a dedicated PostgreSQL, MariaDB or MySQL test database. Tests use temporary tables. MySQL also needs permission to create and drop a uniquely named fixture because it cannot read the same temporary table twice in one statement.
 
 ## Publishing
 

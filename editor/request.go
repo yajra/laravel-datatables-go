@@ -101,9 +101,6 @@ func parse(r *web.Request) (submission, error) {
 	if len(s.ids) > maxRows || len(s.rows) > maxRows {
 		return s, Message("Too many Editor rows")
 	}
-	if s.mutates() && len(s.rows) == 0 {
-		return s, Message("No Editor rows were submitted")
-	}
 	for id, fields := range s.rows {
 		if id == "" || len(id) > 128 || strings.ContainsAny(id, "[]") {
 			return s, Message("Invalid Editor row or field")
@@ -172,6 +169,12 @@ func (s *submission) parseRows(data any) error {
 		}
 	case map[string]any:
 		for id, row := range rows {
+			// PHP serializes an empty keyed row as [] when a delete or
+			// restore has no fields. It still needs its per-row check.
+			if empty, ok := row.([]any); ok && len(empty) == 0 && s.action != "create" && s.action != "edit" {
+				s.rows[id] = map[string]any{}
+				continue
+			}
 			fields, ok := row.(map[string]any)
 			if !ok {
 				return Message("Invalid Editor rows")

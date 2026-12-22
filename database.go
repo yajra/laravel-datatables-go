@@ -25,12 +25,16 @@ type builder[Q any] interface {
 	WhereNotIn(string, any) Q
 	WhereNull(string) Q
 	WhereNotNull(string) Q
+	WhereExists(*db.Query) Q
+	WhereNotExists(*db.Query) Q
 	WhereDate(string, string, any) Q
 	WhereNotLike(string, string, bool) Q
 	WhereLike(string, string, bool) Q
 	OrWhereLike(string, string, bool) Q
 	Reorder() Q
 	OrderByDirection(string, db.Direction) Q
+	OrderBySub(*db.Query) Q
+	OrderBySubDesc(*db.Query) Q
 	OrderByRaw(string, ...any) Q
 	Limit(int) Q
 	Offset(int) Q
@@ -45,6 +49,7 @@ type SQLTable[T any, Q builder[Q]] struct {
 	modelTable    string
 	selected      projection
 	nullsLast     bool
+	relations     map[string]*relation
 	paneFilters   map[string]func(Q, []any) Q
 	filters       map[string]func(Q, string) Q
 	orders        map[string]func(Q, db.Direction) Q
@@ -134,16 +139,22 @@ func (s *SQLTable[T, Q]) sqlFields() ([]field, error) {
 			known[f.Column] = true
 			known[s.modelTable+"."+f.Column] = true
 		}
-	} else if len(fields) > 0 || len(s.panes) > 0 {
-		sql, _, err := s.base.ToSQL(s.ctx)
+	} else if q, ok := any(s.base).(*db.Query); ok && (len(fields) > 0 || len(s.panes) > 0) {
+		// Query.On can override the request connection. Capture it while
+		// compiling a copy so wildcard metadata comes from the same database.
+		ctx := s.ctx
+		sql, _, err := q.WhereGroupOn(func(conn *db.DB, group *db.Query) *db.Query {
+			ctx = conn.Context(s.ctx)
+			return group
+		}).ToSQL(s.ctx)
 		if err != nil {
 			return nil, err
 		}
-		s.selected = parseProjection(sql, db.From(s.ctx).Dialect())
+		s.selected = parseProjection(sql, db.From(ctx).Dialect())
 		if s.selected.root != "" && (len(s.panes) > 0 || slices.ContainsFunc(fields, func(f field) bool {
 			return (f.searchable || f.orderable) && s.selected.needsQualifier(f.name)
 		})) {
-			if err := s.selected.qualifyRoot(s.ctx); err != nil {
+			if err := s.selected.qualifyRoot(ctx); err != nil {
 				return nil, err
 			}
 		}
@@ -158,11 +169,14 @@ func (s *SQLTable[T, Q]) sqlFields() ([]field, error) {
 			f.searchable, f.orderable = false, false
 			continue
 		}
-		source, allowed := s.selected.resolve(f.name, s.config)
+		source, allowed := s.source(f.name)
 		f.source = source
 		real := known == nil || known[f.name]
 		if len(s.columns) > 0 && strings.Contains(f.name, ".") && !strings.HasPrefix(f.name, s.modelTable+".") {
 			// A developer-defined column may name a table joined by the app.
+			real = true
+		}
+		if s.relation(f.name) != nil {
 			real = true
 		}
 		if slices.ContainsFunc(s.adds, func(c change[T]) bool { return c.key == f.name }) {
@@ -213,11 +227,25 @@ func (s *SQLTable[T, Q]) execute(export bool) ([]T, error) {
 			s.total = s.filtered
 		}
 	}
-	q = s.applyOrdering(q, fields)
+	filtered := q
+	sorting, err := s.relationSorting(q, fields)
+	if err != nil {
+		return nil, err
+	}
+	q = s.applyOrdering(q, fields, &sorting)
 	if !export {
 		if start, length := s.input.bounds(s.config.MaxLength); !s.skipPaging && length > 0 {
 			q = q.Offset(max(0, start)).Limit(length)
 		}
+	}
+	var restoreOrder func([]T) []T
+	if len(sorting.values) > 0 {
+		q, restoreOrder, err = s.distinctPage(filtered, q, sorting)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !export {
 		for key, fn := range s.withQuery {
 			value, err := fn(s.ctx, q)
 			if err != nil {
@@ -226,7 +254,11 @@ func (s *SQLTable[T, Q]) execute(export bool) ([]T, error) {
 			s.extras[key] = value
 		}
 	}
-	return s.get(q, s.ctx)
+	rows, err := s.get(q, s.ctx)
+	if err == nil && restoreOrder != nil {
+		rows = restoreOrder(rows)
+	}
+	return rows, err
 }
 
 func (c Config) pattern(term string) string {
@@ -254,6 +286,10 @@ func (s *SQLTable[T, Q]) applyFilters(q Q, fields []field) (Q, bool) {
 					}
 					if fn := s.filters[f.name]; fn != nil {
 						group = group.OrWhereGroup(func(inner Q) Q { return fn(inner, term) })
+					} else if rel := s.relation(f.name); rel != nil {
+						group = group.OrWhereGroup(func(inner Q) Q {
+							return inner.WhereExists(rel.rows.WhereLike(f.source, pattern, !s.config.CaseInsensitive))
+						})
 					} else {
 						group = group.OrWhereLike(f.source, pattern, !s.config.CaseInsensitive)
 					}
@@ -276,6 +312,9 @@ func (s *SQLTable[T, Q]) applyFilters(q Q, fields []field) (Q, bool) {
 			if fn := s.filters[f.name]; fn != nil {
 				return fn(group, term)
 			}
+			if rel := s.relation(f.name); rel != nil {
+				return group.WhereExists(rel.rows.WhereLike(f.source, s.config.pattern(term), !s.config.CaseInsensitive))
+			}
 			return group.WhereLike(f.source, s.config.pattern(term), !s.config.CaseInsensitive)
 		})
 		changed = true
@@ -284,11 +323,12 @@ func (s *SQLTable[T, Q]) applyFilters(q Q, fields []field) (Q, bool) {
 	return q, changed || controls
 }
 
-func (s *SQLTable[T, Q]) applyOrdering(q Q, fields []field) Q {
+func (s *SQLTable[T, Q]) applyOrdering(q Q, fields []field, sorting *relationSort[Q]) Q {
 	if s.order != nil {
 		return s.order(q.Reorder())
 	}
 	ordered := false
+	parentKey := ""
 	for _, o := range s.input.Order {
 		if o.Column < 0 || o.Column >= len(fields) || !fields[o.Column].orderable {
 			continue
@@ -304,6 +344,9 @@ func (s *SQLTable[T, Q]) applyOrdering(q Q, fields []field) Q {
 		name := fields[o.Column].name
 		if fn := s.orders[name]; fn != nil {
 			q = fn(q, direction)
+		} else if rel := s.relation(name); rel != nil {
+			q = s.orderRelation(q, rel, fields[o.Column].source, direction, fields, sorting)
+			parentKey = rel.parentKey
 		} else {
 			name = fields[o.Column].source
 			if s.nullsLast {
@@ -314,6 +357,9 @@ func (s *SQLTable[T, Q]) applyOrdering(q Q, fields []field) Q {
 			}
 			q = q.OrderByDirection(name, direction)
 		}
+	}
+	if parentKey != "" {
+		q = q.OrderByDirection(parentKey, db.Asc)
 	}
 	return q
 }

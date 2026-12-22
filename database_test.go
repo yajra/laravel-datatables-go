@@ -177,9 +177,9 @@ type author struct {
 func (author) TableName() string { return "users" }
 
 type post struct {
-	ID     int    `json:"id"`
-	UserID int    `json:"user_id"`
-	Title  string `json:"title"`
+	ID     int     `json:"id"`
+	UserID int     `json:"user_id"`
+	Title  *string `json:"title"`
 }
 
 func TestEagerLoadedRelation(t *testing.T) {
