@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
@@ -125,9 +126,17 @@ func TestComputedRelationColumnsRequireExplicitSQLCallbacks(t *testing.T) {
 }
 
 func TestDistinctJoinedWildcardKeepsParentColumnsWhenOrderingRelations(t *testing.T) {
+	// The request database has no users table. Both the metadata lookup and
+	// the draw must use the connection selected on the query.
+	requestDB, err := db.Open(db.Config{URL: "sqlite::memory:"}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { requestDB.Close() })
 	client, _ := databaseClient(t, func(r *web.Request) *web.Response {
-		q := db.Table("users as u").Join("memberships", "u.id", "=", "memberships.user_id").Distinct()
-		return dt.From(r).Query[user](q).
+		q := db.Table("users as u").On(db.From(r)).Join("memberships", "u.id", "=", "memberships.user_id").Distinct()
+		d := dt.From(r.WithContext(requestDB.Context(r)))
+		return d.Query[user](q).
 			Relation("posts", db.Table("posts"), "posts.user_id", "u.id", map[string]string{"title": "posts.title"}).ToJSON()
 	})
 	for _, statement := range []string{

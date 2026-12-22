@@ -139,16 +139,22 @@ func (s *SQLTable[T, Q]) sqlFields() ([]field, error) {
 			known[f.Column] = true
 			known[s.modelTable+"."+f.Column] = true
 		}
-	} else if len(fields) > 0 || len(s.panes) > 0 {
-		sql, _, err := s.base.ToSQL(s.ctx)
+	} else if q, ok := any(s.base).(*db.Query); ok && (len(fields) > 0 || len(s.panes) > 0) {
+		// Query.On can override the request connection. Capture it while
+		// compiling a copy so wildcard metadata comes from the same database.
+		ctx := s.ctx
+		sql, _, err := q.WhereGroupOn(func(conn *db.DB, group *db.Query) *db.Query {
+			ctx = conn.Context(s.ctx)
+			return group
+		}).ToSQL(s.ctx)
 		if err != nil {
 			return nil, err
 		}
-		s.selected = parseProjection(sql, db.From(s.ctx).Dialect())
+		s.selected = parseProjection(sql, db.From(ctx).Dialect())
 		if s.selected.root != "" && (len(s.panes) > 0 || slices.ContainsFunc(fields, func(f field) bool {
 			return (f.searchable || f.orderable) && s.selected.needsQualifier(f.name)
 		})) {
-			if err := s.selected.qualifyRoot(s.ctx); err != nil {
+			if err := s.selected.qualifyRoot(ctx); err != nil {
 				return nil, err
 			}
 		}
