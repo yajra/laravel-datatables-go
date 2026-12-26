@@ -1,6 +1,6 @@
 # Laravel DataTables for Go
 
-Serve [DataTables server-side draws](https://datatables.net/manual/server-side) in Laravel for Go. This module targets Go 1.27 and supports `go.laravel.com` v0.3.0 and v0.4.0.
+Serve [DataTables server-side draws](https://datatables.net/manual/server-side) in Laravel for Go. This module targets Go 1.27 and supports `go.laravel.com` v0.5.0.
 
 ## Install
 
