@@ -3,7 +3,7 @@ module example.com/datatables-demo
 go 1.27
 
 require (
-	go.laravel.com v0.3.0
+	go.laravel.com v0.5.0
 	go.yajrabox.com/datatables v0.0.0
 )
 
